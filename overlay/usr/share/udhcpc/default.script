@@ -1,0 +1,25 @@
+#!/bin/sh
+# Called by udhcpc when a DHCP lease is gained, renewed or lost.
+RESOLV=/etc/resolv.conf
+
+case "$1" in
+    deconfig)
+        ip addr flush dev "$interface"
+        ip link set "$interface" up
+        ;;
+    bound|renew)
+        ip addr flush dev "$interface"
+        ip addr add "$ip/${mask:-24}" ${broadcast:+broadcast $broadcast} dev "$interface"
+        if [ -n "$router" ]; then
+            ip route del default dev "$interface" 2>/dev/null
+            for r in $router; do
+                ip route add default via "$r" dev "$interface"
+                break
+            done
+        fi
+        : > "$RESOLV"
+        [ -n "$domain" ] && echo "search $domain" >> "$RESOLV"
+        for d in $dns; do echo "nameserver $d" >> "$RESOLV"; done
+        ;;
+esac
+exit 0

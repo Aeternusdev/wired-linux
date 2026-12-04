@@ -1,0 +1,21 @@
+# /etc/profile — read by every login shell
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+export TERM=${TERM:-linux}
+export EDITOR=vi
+export PAGER=less
+
+# prompt: user@host:dir
+if [ "$(id -u)" = 0 ]; then sym='#'; else sym='$'; fi
+PS1='\[\e[1;35m\]\u@\h\[\e[0m\]:\[\e[1;36m\]\w\[\e[0m\]'"$sym "
+
+alias ls='ls --color=auto'
+alias ll='ls -lah'
+alias ..='cd ..'
+
+# show the banner once per terminal
+if [ -z "$WIRED_WELCOMED" ]; then
+    export WIRED_WELCOMED=1
+    printf '\033[H\033[2J'          # clear login noise + ash banner
+    [ -x /usr/bin/fetch ] && /usr/bin/fetch
+    cat /etc/welcome
+fi

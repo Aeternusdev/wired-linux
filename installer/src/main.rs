@@ -1,0 +1,863 @@
+//! wired-install — TUI installer for Wired Linux.
+
+mod install;
+mod system;
+
+use std::io;
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::{DefaultTerminal, Frame};
+
+use install::{BootMode, Config, LOCALES, MIRRORS, Msg, STEPS, User};
+use system::{Disk, fmt_mib, human};
+
+const ACCENT: Color = Color::Magenta;
+const ACCENT2: Color = Color::Cyan;
+const DIM: Color = Color::DarkGray;
+
+// ------------------------------------------------------------------ model ---
+
+#[derive(Clone, Copy, PartialEq)]
+enum Item {
+    Keymap,
+    Disk,
+    Boot,
+    Esp,
+    Swap,
+    Mirror,
+    Packages,
+    Hostname,
+    Timezone,
+    Locale,
+    RootPw,
+    User,
+    Kernel,
+    Install,
+    Abort,
+}
+
+const ITEMS: &[Item] = &[
+    Item::Keymap,
+    Item::Disk,
+    Item::Boot,
+    Item::Esp,
+    Item::Swap,
+    Item::Mirror,
+    Item::Packages,
+    Item::Hostname,
+    Item::Timezone,
+    Item::Locale,
+    Item::RootPw,
+    Item::User,
+    Item::Kernel,
+    Item::Install,
+    Item::Abort,
+];
+
+impl Item {
+    fn title(self) -> &'static str {
+        match self {
+            Item::Keymap => "Keyboard layout",
+            Item::Disk => "Disk",
+            Item::Boot => "Boot mode",
+            Item::Esp => "EFI partition size",
+            Item::Swap => "Swap size",
+            Item::Mirror => "Mirror",
+            Item::Packages => "Extra packages",
+            Item::Hostname => "Hostname",
+            Item::Timezone => "Timezone",
+            Item::Locale => "Locale",
+            Item::RootPw => "Root password",
+            Item::User => "User account",
+            Item::Kernel => "Kernel parameters",
+            Item::Install => "Install",
+            Item::Abort => "Abort",
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Item::Keymap => "Console keyboard layout. It's applied right away, so you can type the passwords below with it.",
+            Item::Disk => "The disk Wired Linux will be installed on. EVERYTHING on it will be erased.",
+            Item::Boot => "Which firmware the disk should boot on. UEFI + BIOS adds a 1 MiB BIOS boot partition and works on any PC.",
+            Item::Esp => "FAT32 partition mounted at /boot. Holds the kernel and the Limine bootloader. Accepts 512, 512M, 1G...",
+            Item::Swap => "Swap partition size. 0 disables swap. Accepts 0, 2G, 4096M...",
+            Item::Mirror => "Where packages are downloaded from. Wired's base system comes from the Void Linux (glibc) repositories. Pick 'Custom URL' for anything else.",
+            Item::Packages => "Installed together with base-system, separated by spaces. Example: nvim git htop. Add more later with: w -S <pkg>",
+            Item::Hostname => "The machine's name on the network.",
+            Item::Timezone => "Sets /etc/localtime. The hardware clock is assumed to be in UTC.",
+            Item::Locale => "System language and formats (LANG in /etc/locale.conf).",
+            Item::RootPw => "Password for the root account. Required.",
+            Item::User => "Optional regular user, member of 'wheel' (can use sudo).",
+            Item::Kernel => "Extra kernel command line options, appended after root=... in limine.conf.",
+            Item::Install => "Review and start the installation.",
+            Item::Abort => "Exit without changing anything.",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Target {
+    Keymap,
+    Disk(Vec<Disk>),
+    Boot,
+    Esp,
+    Swap,
+    Mirror,
+    MirrorCustom,
+    Packages,
+    Locale,
+    Hostname,
+    TzRegion,
+    TzCity(String),
+    RootPw,
+    RootPwConfirm(String),
+    UserMenu,
+    UserName,
+    UserPw(String),
+    UserPwConfirm(String, String),
+    Kernel,
+    ConfirmErase,
+}
+
+enum Popup {
+    Select { title: String, items: Vec<String>, state: ListState, filter: String, target: Target },
+    Input { title: String, prompt: String, value: String, masked: bool, error: Option<String>, target: Target },
+    Message { title: String, lines: Vec<String> },
+}
+
+enum Phase {
+    Menu,
+    Installing { step: usize, log: Vec<String>, rx: Receiver<Msg> },
+    Finished { ok: bool, error: Option<String>, log: Vec<String> },
+}
+
+struct App {
+    cfg: Config,
+    menu: ListState,
+    popup: Option<Popup>,
+    phase: Phase,
+    quit: Option<Exit>,
+}
+
+#[derive(Clone, Copy)]
+enum Exit {
+    Shell,
+    Reboot,
+}
+
+// ------------------------------------------------------------------- main ---
+
+fn main() -> io::Result<()> {
+    if !matches!(std::env::var("USER").as_deref(), Ok("root")) && unsafe_getuid() != 0 {
+        eprintln!("wired-install must be run as root");
+        std::process::exit(1);
+    }
+    // serial consoles report 0x0; give ratatui something sane
+    if ratatui::crossterm::terminal::size().map(|(c, r)| c == 0 || r == 0).unwrap_or(true) {
+        let _ = Command::new("stty").args(["rows", "24", "cols", "80"]).status();
+    }
+
+    let mut app = App {
+        cfg: Config::default(),
+        menu: ListState::default().with_selected(Some(0)),
+        popup: None,
+        phase: Phase::Menu,
+        quit: None,
+    };
+    // preselect the only disk if there's exactly one
+    if let [d] = system::disks().as_slice() {
+        app.cfg.disk = Some(d.clone());
+    }
+
+    let mut terminal = ratatui::init();
+    let res = run(&mut terminal, &mut app);
+    ratatui::restore();
+    res?;
+
+    match app.quit {
+        Some(Exit::Reboot) => {
+            println!("Rebooting...");
+            let _ = Command::new("reboot").status();
+        }
+        _ => {
+            if let Phase::Finished { ok: true, .. } = app.phase {
+                println!("Wired Linux is installed. Type 'reboot' when you're ready (remove the install media).");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unsafe_getuid() -> u32 {
+    // no libc crate needed: /proc/self/status has it
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(1).and_then(|n| n.parse().ok()))
+        })
+        .unwrap_or(u32::MAX)
+}
+
+fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
+    while app.quit.is_none() {
+        pump_install(app);
+        terminal.draw(|f| draw(f, app))?;
+        if event::poll(Duration::from_millis(100))? {
+            if let Event::Key(k) = event::read()? {
+                if k.kind == KeyEventKind::Press {
+                    on_key(app, k);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn pump_install(app: &mut App) {
+    let mut finished = None;
+    if let Phase::Installing { step, log, rx } = &mut app.phase {
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                Msg::Step(i) => *step = i,
+                Msg::Log(l) => log.push(l),
+                Msg::Done(r) => {
+                    finished = Some((r, std::mem::take(log)));
+                    break;
+                }
+            }
+        }
+    }
+    if let Some((r, log)) = finished {
+        app.phase = Phase::Finished { ok: r.is_ok(), error: r.err(), log };
+    }
+}
+
+// ------------------------------------------------------------------- keys ---
+
+fn on_key(app: &mut App, k: KeyEvent) {
+    if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+        if !matches!(app.phase, Phase::Installing { .. }) {
+            app.quit = Some(Exit::Shell);
+        }
+        return;
+    }
+    match &app.phase {
+        Phase::Installing { .. } => {}
+        Phase::Finished { ok, .. } => match k.code {
+            KeyCode::Char('r') | KeyCode::Char('R') if *ok => app.quit = Some(Exit::Reboot),
+            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc | KeyCode::Enter => app.quit = Some(Exit::Shell),
+            _ => {}
+        },
+        Phase::Menu => {
+            if app.popup.is_some() {
+                on_popup_key(app, k);
+            } else {
+                on_menu_key(app, k);
+            }
+        }
+    }
+}
+
+fn on_menu_key(app: &mut App, k: KeyEvent) {
+    let n = ITEMS.len();
+    let i = app.menu.selected().unwrap_or(0);
+    match k.code {
+        KeyCode::Up | KeyCode::Char('k') => app.menu.select(Some((i + n - 1) % n)),
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => app.menu.select(Some((i + 1) % n)),
+        KeyCode::Home => app.menu.select(Some(0)),
+        KeyCode::End => app.menu.select(Some(n - 1)),
+        KeyCode::Char('i') => open_item(app, Item::Install),
+        KeyCode::Char('q') | KeyCode::Esc => app.quit = Some(Exit::Shell),
+        KeyCode::Enter | KeyCode::Char(' ') => open_item(app, ITEMS[i]),
+        _ => {}
+    }
+}
+
+fn select(title: &str, items: Vec<String>, current: Option<&str>, target: Target) -> Popup {
+    let idx = current.and_then(|c| items.iter().position(|i| i == c)).unwrap_or(0);
+    Popup::Select {
+        title: title.into(),
+        items,
+        state: ListState::default().with_selected(Some(idx)),
+        filter: String::new(),
+        target,
+    }
+}
+
+fn input(title: &str, prompt: &str, value: &str, masked: bool, target: Target) -> Popup {
+    Popup::Input { title: title.into(), prompt: prompt.into(), value: value.into(), masked, error: None, target }
+}
+
+fn open_item(app: &mut App, item: Item) {
+    let cfg = &app.cfg;
+    app.popup = Some(match item {
+        Item::Keymap => select("Keyboard layout", system::keymaps(), Some(&cfg.keymap), Target::Keymap),
+        Item::Disk => {
+            let disks = system::disks();
+            if disks.is_empty() {
+                Popup::Message { title: "No disks".into(), lines: vec!["No disk was detected.".into()] }
+            } else {
+                let labels = disks.iter().map(|d| d.describe()).collect();
+                let cur = cfg.disk.as_ref().map(|d| d.describe());
+                select("Install to which disk?", labels, cur.as_deref(), Target::Disk(disks))
+            }
+        }
+        Item::Boot => {
+            let labels = BootMode::ALL.iter().map(|b| b.long_label().to_string()).collect();
+            select("Boot mode", labels, Some(cfg.boot.long_label()), Target::Boot)
+        }
+        Item::Esp => input("EFI partition size", "Size (min 64M):", &fmt_input(cfg.esp_mib), false, Target::Esp),
+        Item::Swap => input("Swap size", "Size (0 = no swap):", &fmt_input(cfg.swap_mib), false, Target::Swap),
+        Item::Mirror => {
+            let mut labels: Vec<String> = MIRRORS.iter().map(|(url, desc)| format!("{url}  ({desc})")).collect();
+            labels.push("Custom URL...".into());
+            let cur = MIRRORS.iter().position(|(u, _)| *u == cfg.mirror).map(|i| labels[i].clone());
+            select("Package mirror", labels, cur.as_deref(), Target::Mirror)
+        }
+        Item::Packages => input("Extra packages", "Package names, separated by spaces:", &cfg.packages, false, Target::Packages),
+        Item::Locale => {
+            let labels = LOCALES.iter().map(|s| s.to_string()).collect();
+            select("Locale", labels, Some(&cfg.locale), Target::Locale)
+        }
+        Item::Hostname => input("Hostname", "Hostname:", &cfg.hostname, false, Target::Hostname),
+        Item::Timezone => {
+            let region = cfg.timezone.split('/').next().unwrap_or("UTC").to_string();
+            select("Timezone: region", system::tz_regions(), Some(&region), Target::TzRegion)
+        }
+        Item::RootPw => input("Root password", "Password:", "", true, Target::RootPw),
+        Item::User => {
+            if cfg.user.is_some() {
+                select(
+                    "User account",
+                    vec!["Change user".into(), "Remove user".into()],
+                    None,
+                    Target::UserMenu,
+                )
+            } else {
+                input("New user", "Username:", "", false, Target::UserName)
+            }
+        }
+        Item::Kernel => input("Kernel parameters", "Parameters:", &cfg.kernel_params, false, Target::Kernel),
+        Item::Install => {
+            let problems = cfg.problems();
+            if !problems.is_empty() {
+                let mut lines = vec!["Fix these first:".to_string(), String::new()];
+                lines.extend(problems.into_iter().map(|p| format!("  - {p}")));
+                Popup::Message { title: "Not ready".into(), lines }
+            } else {
+                let d = cfg.disk.as_ref().unwrap();
+                input(
+                    "Erase disk?",
+                    &format!("ALL DATA on {} ({}, {}) will be lost. Type 'yes':", d.path, d.model, human(d.size)),
+                    "",
+                    false,
+                    Target::ConfirmErase,
+                )
+            }
+        }
+        Item::Abort => {
+            app.quit = Some(Exit::Shell);
+            return;
+        }
+    });
+}
+
+fn fmt_input(mib: u64) -> String {
+    if mib != 0 && mib % 1024 == 0 { format!("{}G", mib / 1024) } else { format!("{mib}M") }
+}
+
+fn filtered(items: &[String], filter: &str) -> Vec<usize> {
+    let f = filter.to_lowercase();
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| f.is_empty() || s.to_lowercase().contains(&f))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn on_popup_key(app: &mut App, k: KeyEvent) {
+    let Some(popup) = app.popup.as_mut() else { return };
+    match popup {
+        Popup::Message { .. } => {
+            if matches!(k.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ') | KeyCode::Char('q')) {
+                app.popup = None;
+            }
+        }
+        Popup::Select { items, state, filter, target, .. } => {
+            let visible = filtered(items, filter);
+            let n = visible.len();
+            let i = state.selected().unwrap_or(0).min(n.saturating_sub(1));
+            match k.code {
+                KeyCode::Esc => app.popup = None,
+                KeyCode::Up => state.select(Some((i + n.max(1) - 1) % n.max(1))),
+                KeyCode::Down | KeyCode::Tab => state.select(Some((i + 1) % n.max(1))),
+                KeyCode::PageUp => state.select(Some(i.saturating_sub(10))),
+                KeyCode::PageDown => state.select(Some((i + 10).min(n.saturating_sub(1)))),
+                KeyCode::Home => state.select(Some(0)),
+                KeyCode::End => state.select(Some(n.saturating_sub(1))),
+                KeyCode::Backspace => {
+                    filter.pop();
+                    state.select(Some(0));
+                }
+                KeyCode::Char(c) => {
+                    filter.push(c);
+                    state.select(Some(0));
+                }
+                KeyCode::Enter if n > 0 => {
+                    let idx = visible[i];
+                    let value = items[idx].clone();
+                    let target = target.clone();
+                    app.popup = None;
+                    apply_select(app, target, idx, value);
+                }
+                _ => {}
+            }
+        }
+        Popup::Input { value, error, target, .. } => match k.code {
+            KeyCode::Esc => app.popup = None,
+            KeyCode::Backspace => {
+                value.pop();
+                *error = None;
+            }
+            KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => value.clear(),
+            KeyCode::Char(c) => {
+                value.push(c);
+                *error = None;
+            }
+            KeyCode::Enter => {
+                let v = value.clone();
+                let t = target.clone();
+                match apply_input(app, t, v) {
+                    Ok(next) => app.popup = next,
+                    Err(e) => {
+                        if let Some(Popup::Input { error, .. }) = app.popup.as_mut() {
+                            *error = Some(e);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        },
+    }
+}
+
+fn apply_select(app: &mut App, target: Target, idx: usize, value: String) {
+    match target {
+        Target::Keymap => {
+            system::apply_keymap(&value);
+            app.cfg.keymap = value;
+        }
+        Target::Disk(disks) => app.cfg.disk = disks.get(idx).cloned(),
+        Target::Boot => app.cfg.boot = BootMode::ALL[idx],
+        Target::Mirror => {
+            if idx < MIRRORS.len() {
+                app.cfg.mirror = MIRRORS[idx].0.into();
+            } else {
+                app.popup = Some(input("Custom mirror", "Repository URL:", &app.cfg.mirror, false, Target::MirrorCustom));
+            }
+        }
+        Target::Locale => app.cfg.locale = value,
+        Target::TzRegion => {
+            if value == "UTC" {
+                app.cfg.timezone = value;
+            } else {
+                let cities = system::tz_cities(&value);
+                let cur = app.cfg.timezone.strip_prefix(&format!("{value}/")).map(String::from);
+                app.popup = Some(select(
+                    &format!("Timezone: {value}"),
+                    cities,
+                    cur.as_deref(),
+                    Target::TzCity(value),
+                ));
+            }
+        }
+        Target::TzCity(region) => app.cfg.timezone = format!("{region}/{value}"),
+        Target::UserMenu => {
+            if idx == 0 {
+                app.popup = Some(input("New user", "Username:", "", false, Target::UserName));
+            } else {
+                app.cfg.user = None;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Returns the next popup (for multi-step inputs) or an error to show inline.
+fn apply_input(app: &mut App, target: Target, v: String) -> Result<Option<Popup>, String> {
+    let cfg = &mut app.cfg;
+    match target {
+        Target::Esp => {
+            let m = system::parse_mib(&v).ok_or("not a size")?;
+            if !(64..=8192).contains(&m) {
+                return Err("must be between 64M and 8G".into());
+            }
+            cfg.esp_mib = m;
+        }
+        Target::Swap => cfg.swap_mib = system::parse_mib(&v).ok_or("not a size")?,
+        Target::Hostname => {
+            system::valid_hostname(v.trim())?;
+            cfg.hostname = v.trim().into();
+        }
+        Target::Kernel => cfg.kernel_params = v.trim().into(),
+        Target::MirrorCustom => {
+            let url = v.trim();
+            if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with('/')) {
+                return Err("must start with http://, https:// or /".into());
+            }
+            cfg.mirror = url.trim_end_matches('/').into();
+        }
+        Target::Packages => {
+            let ok = |c: char| c.is_ascii_alphanumeric() || "-_.+ ".contains(c);
+            if !v.chars().all(ok) {
+                return Err("only package names separated by spaces".into());
+            }
+            cfg.packages = v.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+        Target::RootPw => {
+            if v.is_empty() {
+                return Err("can't be empty".into());
+            }
+            return Ok(Some(input("Root password", "Again:", "", true, Target::RootPwConfirm(v))));
+        }
+        Target::RootPwConfirm(first) => {
+            if v != first {
+                return Ok(Some(Popup::Input {
+                    title: "Root password".into(),
+                    prompt: "Password:".into(),
+                    value: String::new(),
+                    masked: true,
+                    error: Some("passwords didn't match, try again".into()),
+                    target: Target::RootPw,
+                }));
+            }
+            cfg.root_password = Some(v);
+        }
+        Target::UserName => {
+            system::valid_username(v.trim())?;
+            let name = v.trim().to_string();
+            return Ok(Some(input(&format!("Password for {name}"), "Password:", "", true, Target::UserPw(name))));
+        }
+        Target::UserPw(name) => {
+            if v.is_empty() {
+                return Err("can't be empty".into());
+            }
+            return Ok(Some(input(
+                &format!("Password for {name}"),
+                "Again:",
+                "",
+                true,
+                Target::UserPwConfirm(name, v),
+            )));
+        }
+        Target::UserPwConfirm(name, first) => {
+            if v != first {
+                return Ok(Some(Popup::Input {
+                    title: format!("Password for {name}"),
+                    prompt: "Password:".into(),
+                    value: String::new(),
+                    masked: true,
+                    error: Some("passwords didn't match, try again".into()),
+                    target: Target::UserPw(name),
+                }));
+            }
+            cfg.user = Some(User { name, password: v });
+        }
+        Target::ConfirmErase => {
+            if v.trim() != "yes" {
+                return Err("type yes to continue, or Esc to go back".into());
+            }
+            let (tx, rx) = mpsc::channel();
+            install::spawn(cfg.clone(), tx);
+            app.phase = Phase::Installing { step: 0, log: Vec::new(), rx };
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
+// ------------------------------------------------------------------- draw ---
+
+fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    let [header, body, footer] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(5), Constraint::Length(1)]).areas(area);
+
+    f.render_widget(
+        Line::from(vec![
+            Span::styled(" wired-install ", Style::new().bg(ACCENT).fg(Color::Black).bold()),
+            Span::styled("  Wired Linux installer", Style::new().fg(DIM)),
+        ]),
+        header,
+    );
+
+    match &app.phase {
+        Phase::Menu => {
+            draw_menu(f, body, app);
+            let keys = if app.popup.is_some() {
+                match app.popup {
+                    Some(Popup::Select { .. }) => " Up/Down move   type to filter   Enter choose   Esc cancel",
+                    Some(Popup::Input { .. }) => " Enter confirm   Ctrl+U clear   Esc cancel",
+                    _ => " Enter close",
+                }
+            } else {
+                " Up/Down move   Enter edit   i install   q quit"
+            };
+            f.render_widget(Line::styled(keys, Style::new().fg(DIM)), footer);
+            if let Some(p) = app.popup.as_mut() {
+                draw_popup(f, area, p);
+            }
+        }
+        Phase::Installing { step, log, .. } => {
+            draw_progress(f, body, *step, log, None);
+            f.render_widget(Line::styled(" Installing... don't turn off the computer", Style::new().fg(DIM)), footer);
+        }
+        Phase::Finished { ok, error, log } => {
+            let step = if *ok { STEPS.len() } else { 0 };
+            draw_progress(f, body, step, log, Some((*ok, error.clone())));
+            let keys = if *ok { " r reboot   q exit to shell" } else { " q exit to shell" };
+            f.render_widget(Line::styled(keys, Style::new().fg(DIM)), footer);
+        }
+    }
+}
+
+fn value_of(cfg: &Config, item: Item) -> (String, bool) {
+    // (text, is_set)
+    match item {
+        Item::Keymap => (cfg.keymap.clone(), true),
+        Item::Disk => match &cfg.disk {
+            Some(d) => (format!("{} ({})", d.path, human(d.size)), true),
+            None => ("not set".into(), false),
+        },
+        Item::Boot => (cfg.boot.label().into(), true),
+        Item::Esp => (fmt_mib(cfg.esp_mib), true),
+        Item::Swap => (fmt_mib(cfg.swap_mib), true),
+        Item::Mirror => {
+            let short = cfg.mirror.trim_start_matches("https://").trim_start_matches("http://");
+            (short.split('/').next().unwrap_or(short).to_string(), true)
+        }
+        Item::Packages => (if cfg.packages.is_empty() { "none".into() } else { cfg.packages.clone() }, true),
+        Item::Locale => (cfg.locale.clone(), true),
+        Item::Hostname => (cfg.hostname.clone(), true),
+        Item::Timezone => (cfg.timezone.clone(), true),
+        Item::RootPw => match cfg.root_password {
+            Some(_) => ("set".into(), true),
+            None => ("not set".into(), false),
+        },
+        Item::User => match &cfg.user {
+            Some(u) => (u.name.clone(), true),
+            None => ("none".into(), true),
+        },
+        Item::Kernel => (if cfg.kernel_params.is_empty() { "(none)".into() } else { cfg.kernel_params.clone() }, true),
+        Item::Install | Item::Abort => (String::new(), true),
+    }
+}
+
+fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
+    let [left, right] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
+
+    let ready = app.cfg.problems().is_empty();
+    let items: Vec<ListItem> = ITEMS
+        .iter()
+        .map(|&it| {
+            let (val, set) = value_of(&app.cfg, it);
+            let line = match it {
+                Item::Install => Line::from(Span::styled(
+                    "Install",
+                    if ready { Style::new().fg(Color::Green).bold() } else { Style::new().fg(DIM) },
+                )),
+                Item::Abort => Line::from(Span::styled("Abort", Style::new().fg(Color::Red))),
+                _ => Line::from(vec![
+                    Span::raw(format!("{:<20}", it.title())),
+                    Span::styled(val, if set { Style::new().fg(ACCENT2) } else { Style::new().fg(Color::Yellow) }),
+                ]),
+            };
+            ListItem::new(line)
+        })
+        .collect();
+    let list = List::new(items)
+        .block(Block::bordered().border_type(BorderType::Plain).title(" Settings ").border_style(Style::new().fg(ACCENT)))
+        .highlight_style(Style::new().bg(ACCENT).fg(Color::Black))
+        .highlight_symbol("> ");
+    f.render_stateful_widget(list, left, &mut app.menu);
+
+    let [help_area, plan_area] = Layout::vertical([Constraint::Length(6), Constraint::Min(4)]).areas(right);
+    let sel = ITEMS[app.menu.selected().unwrap_or(0)];
+    f.render_widget(
+        Paragraph::new(sel.help())
+            .wrap(Wrap { trim: true })
+            .block(Block::bordered().title(format!(" {} ", sel.title())).border_style(Style::new().fg(DIM))),
+        help_area,
+    );
+
+    let mut lines = Vec::new();
+    match &app.cfg.disk {
+        None => lines.push(Line::styled("No disk selected.", Style::new().fg(Color::Yellow))),
+        Some(d) => {
+            lines.push(Line::from(Span::styled(d.describe(), Style::new().bold())));
+            lines.push(Line::raw(""));
+            for (i, p) in app.cfg.plan().iter().enumerate() {
+                let size = if p.mib == 0 { "too small".to_string() } else { fmt_mib(p.mib) };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{:>2} ", i + 1), Style::new().fg(DIM)),
+                    Span::raw(format!("{:<11}", p.label)),
+                    Span::styled(format!("{:>10}", size), Style::new().fg(ACCENT2)),
+                    Span::raw(format!("  {:<6}", p.fs)),
+                    Span::styled(p.mount, Style::new().fg(ACCENT)),
+                ]));
+            }
+            lines.push(Line::raw(""));
+            lines.push(Line::styled("GPT, bootloader: Limine", Style::new().fg(DIM)));
+            lines.push(Line::styled("Base: Void Linux (glibc) + Wired kernel", Style::new().fg(DIM)));
+            let fw = if system::is_uefi() { "UEFI" } else { "BIOS" };
+            lines.push(Line::styled(format!("This PC booted in {fw} mode"), Style::new().fg(DIM)));
+        }
+    }
+    f.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" Disk layout ").border_style(Style::new().fg(DIM))),
+        plan_area,
+    );
+}
+
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width.saturating_sub(2));
+    let h = h.min(area.height.saturating_sub(2));
+    Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h }
+}
+
+fn draw_popup(f: &mut Frame, area: Rect, p: &mut Popup) {
+    match p {
+        Popup::Message { title, lines } => {
+            let r = centered(area, 60, lines.len() as u16 + 4);
+            f.render_widget(Clear, r);
+            let text: Vec<Line> = lines.iter().map(|l| Line::raw(l.as_str())).collect();
+            f.render_widget(
+                Paragraph::new(text)
+                    .wrap(Wrap { trim: false })
+                    .block(Block::bordered().title(format!(" {title} ")).border_style(Style::new().fg(Color::Yellow))),
+                r,
+            );
+        }
+        Popup::Select { title, items, state, filter, .. } => {
+            let visible = filtered(items, filter);
+            let width = items.iter().map(|s| s.len()).max().unwrap_or(10).max(title.len() + 4).max(30) as u16 + 6;
+            let r = centered(area, width, (visible.len() as u16 + 3).clamp(6, 22));
+            f.render_widget(Clear, r);
+            let [list_area, filter_area] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)])
+                .areas(Block::bordered().inner(r));
+            f.render_widget(
+                Block::bordered().title(format!(" {title} ")).border_style(Style::new().fg(ACCENT)),
+                r,
+            );
+            let list_items: Vec<ListItem> = visible.iter().map(|&i| ListItem::new(items[i].as_str())).collect();
+            let list = List::new(list_items)
+                .highlight_style(Style::new().bg(ACCENT).fg(Color::Black))
+                .highlight_symbol("> ");
+            f.render_stateful_widget(list, list_area, state);
+            let ftext = if filter.is_empty() {
+                Line::styled("type to filter", Style::new().fg(DIM))
+            } else {
+                Line::from(vec![Span::styled("filter: ", Style::new().fg(DIM)), Span::raw(filter.as_str())])
+            };
+            f.render_widget(ftext, filter_area);
+        }
+        Popup::Input { title, prompt, value, masked, error, .. } => {
+            let r = centered(area, 64, 7);
+            f.render_widget(Clear, r);
+            let shown = if *masked { "*".repeat(value.chars().count()) } else { value.clone() };
+            let mut lines = vec![
+                Line::raw(prompt.as_str()),
+                Line::from(vec![
+                    Span::styled("> ", Style::new().fg(ACCENT)),
+                    Span::raw(shown),
+                    Span::styled("_", Style::new().add_modifier(Modifier::SLOW_BLINK)),
+                ]),
+            ];
+            if let Some(e) = error {
+                lines.push(Line::styled(e.as_str(), Style::new().fg(Color::Red)));
+            }
+            f.render_widget(
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .block(Block::bordered().title(format!(" {title} ")).border_style(Style::new().fg(ACCENT))),
+                r,
+            );
+        }
+    }
+}
+
+fn draw_progress(f: &mut Frame, area: Rect, step: usize, log: &[String], done: Option<(bool, Option<String>)>) {
+    let [top, gauge_area, log_area] = Layout::vertical([
+        Constraint::Length(STEPS.len() as u16 + 2),
+        Constraint::Length(1),
+        Constraint::Min(3),
+    ])
+    .areas(area);
+
+    let failed = matches!(done, Some((false, _)));
+    let lines: Vec<Line> = STEPS
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let (mark, style) = if done.as_ref().is_some_and(|d| d.0) || i < step {
+                ("[ok]", Style::new().fg(Color::Green))
+            } else if i == step && failed {
+                ("[!!]", Style::new().fg(Color::Red).bold())
+            } else if i == step && done.is_none() {
+                ("[..]", Style::new().fg(ACCENT).bold())
+            } else {
+                ("[  ]", Style::new().fg(DIM))
+            };
+            Line::from(vec![Span::styled(format!(" {mark} "), style), Span::raw(*s)])
+        })
+        .collect();
+    let title = match &done {
+        None => " Installing ".to_string(),
+        Some((true, _)) => " Done! ".to_string(),
+        Some((false, _)) => " Installation failed ".to_string(),
+    };
+    let border = match &done {
+        Some((true, _)) => Color::Green,
+        Some((false, _)) => Color::Red,
+        None => ACCENT,
+    };
+    f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title).border_style(Style::new().fg(border))), top);
+
+    let ratio = if done.as_ref().is_some_and(|d| d.0) { 1.0 } else { step as f64 / STEPS.len() as f64 };
+    f.render_widget(Gauge::default().ratio(ratio).gauge_style(Style::new().fg(border)).label(""), gauge_area);
+
+    let h = log_area.height.saturating_sub(2) as usize;
+    let mut tail: Vec<Line> = log.iter().skip(log.len().saturating_sub(h)).map(|l| Line::raw(l.as_str())).collect();
+    match done {
+        Some((true, _)) => {
+            tail = vec![
+                Line::styled("Wired Linux was installed successfully.", Style::new().fg(Color::Green).bold()),
+                Line::raw(""),
+                Line::raw("Remove the installation media, then press r to reboot."),
+                Line::raw("Press q to go back to the live shell."),
+            ];
+        }
+        Some((false, Some(e))) => {
+            let keep = h.saturating_sub(2);
+            tail = log.iter().skip(log.len().saturating_sub(keep)).map(|l| Line::raw(l.as_str())).collect();
+            tail.push(Line::raw(""));
+            tail.push(Line::styled(format!("Error: {e}"), Style::new().fg(Color::Red).bold()));
+        }
+        _ => {}
+    }
+    f.render_widget(
+        Paragraph::new(tail).block(Block::bordered().title(" Log ").border_style(Style::new().fg(DIM))),
+        log_area,
+    );
+}

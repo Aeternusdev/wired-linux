@@ -1,0 +1,3 @@
+#!/bin/sh
+# Live system: log straight in as root, no password.
+exec /bin/login -f root

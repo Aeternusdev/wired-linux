@@ -1,0 +1,10 @@
+# BusyBox init — Wired Linux
+::sysinit:/etc/init.d/rcS
+
+# Auto-login shells on the screen (tty1, tty2) and on serial (handy for QEMU -nographic)
+tty1::respawn:/sbin/getty -n -l /usr/bin/autologin 0 tty1 linux
+tty2::respawn:/sbin/getty -n -l /usr/bin/autologin 0 tty2 linux
+ttyS0::respawn:/sbin/getty -n -l /usr/bin/autologin -L 115200 ttyS0 vt100
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/etc/init.d/rcK

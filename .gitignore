@@ -1,0 +1,7 @@
+/kernel-src/
+/cache/
+/work/
+/out/
+/dl/
+/installer/target/
+*.img

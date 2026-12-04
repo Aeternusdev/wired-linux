@@ -1,0 +1,42 @@
+#!/bin/sh
+# Boot script — runs once, right after the kernel hands control to init.
+
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+
+mount -t proc     proc     /proc
+mount -t sysfs    sysfs    /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm
+mount -t devpts   devpts   /dev/pts
+mount -t tmpfs    tmpfs    /dev/shm
+mount -t tmpfs    tmpfs    /tmp
+mount -t tmpfs    tmpfs    /run
+
+dmesg -n 1                      # only serious kernel messages on the console
+hostname -F /etc/hostname
+
+# Installed system: mount /boot, enable swap (the live system has no fstab)
+if [ -s /etc/fstab ]; then
+    mount -a
+    swapon -a
+fi
+
+# Keyboard layout chosen in wired-install
+[ -f /etc/keymap.bmap ] && loadkmap < /etc/keymap.bmap 2>/dev/null
+
+# Hotplug: mdev creates /dev/* nodes as hardware shows up
+echo /sbin/mdev > /proc/sys/kernel/hotplug
+mdev -s
+
+# System log (read it with: logread)
+syslogd -C64
+klogd
+
+# Network: loopback + DHCP on every wired interface, in the background
+ip link set lo up
+for iface in /sys/class/net/*; do
+    iface=${iface##*/}
+    case "$iface" in lo|sit*|tun*) continue ;; esac
+    ip link set "$iface" up
+    udhcpc -b -q -i "$iface" -s /usr/share/udhcpc/default.script >/dev/null 2>&1 &
+done

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Shutdown — called by init before poweroff/reboot.
+kill -TERM -1 2>/dev/null
+sleep 1
+sync
+swapoff -a 2>/dev/null
+umount -a -r 2>/dev/null
+mount -o remount,ro / 2>/dev/null

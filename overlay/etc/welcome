@@ -1,0 +1,5 @@
+  This is the Wired Linux live system. It runs from RAM.
+  To install it to a disk, run:  wired-install
+
+  Try: fetch, top, ip addr, ping 1.1.1.1, fdisk -l, vi, logread, poweroff
+

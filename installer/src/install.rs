@@ -1,0 +1,860 @@
+//! The actual installation, run on a worker thread. Progress goes back to the UI
+//! through a channel so the TUI stays responsive.
+//!
+//! Since 0.4.0 the installed system is Void Linux (glibc) underneath: the live
+//! system's static xbps bootstraps `base-system` into /mnt, then Wired adds its
+//! own kernel, Limine, `w` and `fetch` on top.
+
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpt::disk::LogicalBlockSize;
+use gpt::mbr::ProtectiveMBR;
+use gpt::partition_types;
+
+use crate::system::{Disk, WIRED_LIB, ZONEINFO_DIR};
+
+const TARGET: &str = "/mnt";
+const MIB: u64 = 1024 * 1024;
+const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+/// Void packages we never want: Wired ships its own kernel (no initramfs) and
+/// the firmware packages are huge. Written to /etc/xbps.d so updates respect it too.
+const IGNORED_PKGS: &[&str] = &[
+    "linux",
+    "linux-base",
+    "linux-headers",
+    "dracut",
+    "linux-firmware",
+    "linux-firmware-amd",
+    "linux-firmware-intel",
+    "linux-firmware-nvidia",
+    "linux-firmware-network",
+    "linux-firmware-broadcom",
+    "linux-firmware-qualcomm",
+    "wifi-firmware",
+];
+
+pub const MIRRORS: &[(&str, &str)] = &[
+    ("https://repo-default.voidlinux.org/current", "Tier 1 · default (auto)"),
+    ("https://repo-fastly.voidlinux.org/current", "Tier 1 · Fastly CDN"),
+    ("https://repo-de.voidlinux.org/current", "Tier 1 · Germany"),
+    ("https://repo-fi.voidlinux.org/current", "Tier 1 · Finland"),
+];
+
+pub const LOCALES: &[&str] = &[
+    "en_US.UTF-8",
+    "pt_BR.UTF-8",
+    "pt_PT.UTF-8",
+    "en_GB.UTF-8",
+    "es_ES.UTF-8",
+    "de_DE.UTF-8",
+    "fr_FR.UTF-8",
+    "it_IT.UTF-8",
+    "ja_JP.UTF-8",
+    "C.UTF-8",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BootMode {
+    Both,
+    Uefi,
+    Bios,
+}
+
+impl BootMode {
+    pub const ALL: [BootMode; 3] = [BootMode::Both, BootMode::Uefi, BootMode::Bios];
+    pub fn label(self) -> &'static str {
+        match self {
+            BootMode::Both => "UEFI + BIOS",
+            BootMode::Uefi => "UEFI only",
+            BootMode::Bios => "BIOS only",
+        }
+    }
+    pub fn long_label(self) -> &'static str {
+        match self {
+            BootMode::Both => "UEFI + BIOS (boots on any PC)",
+            BootMode::Uefi => "UEFI only",
+            BootMode::Bios => "BIOS / legacy only",
+        }
+    }
+    pub fn uefi(self) -> bool {
+        self != BootMode::Bios
+    }
+    pub fn bios(self) -> bool {
+        self != BootMode::Uefi
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct User {
+    pub name: String,
+    pub password: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub keymap: String,
+    pub disk: Option<Disk>,
+    pub boot: BootMode,
+    pub esp_mib: u64,
+    pub swap_mib: u64,
+    pub mirror: String,
+    pub packages: String,
+    pub hostname: String,
+    pub timezone: String,
+    pub locale: String,
+    pub root_password: Option<String>,
+    pub user: Option<User>,
+    pub kernel_params: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            keymap: "us".into(),
+            disk: None,
+            boot: BootMode::Both,
+            esp_mib: 512,
+            swap_mib: 0,
+            mirror: MIRRORS[0].0.into(),
+            packages: String::new(),
+            hostname: "wired".into(),
+            timezone: "UTC".into(),
+            locale: "en_US.UTF-8".into(),
+            root_password: None,
+            user: None,
+            kernel_params: "quiet loglevel=3".into(),
+        }
+    }
+}
+
+/// One planned partition (sizes in MiB; root takes the rest of the disk).
+pub struct PlannedPart {
+    pub label: &'static str,
+    pub fs: &'static str,
+    pub mount: &'static str,
+    pub mib: u64,
+}
+
+impl Config {
+    pub fn plan(&self) -> Vec<PlannedPart> {
+        let mut v = Vec::new();
+        if self.boot.bios() {
+            v.push(PlannedPart { label: "BIOS boot", fs: "-", mount: "", mib: 1 });
+        }
+        v.push(PlannedPart { label: "EFI system", fs: "FAT32", mount: "/boot", mib: self.esp_mib });
+        if self.swap_mib > 0 {
+            v.push(PlannedPart { label: "Swap", fs: "swap", mount: "[SWAP]", mib: self.swap_mib });
+        }
+        let used: u64 = v.iter().map(|p| p.mib).sum::<u64>() + 2; // 1 MiB lead-in + GPT backup
+        let total = self.disk.as_ref().map(|d| d.size / MIB).unwrap_or(0);
+        v.push(PlannedPart { label: "Root", fs: "ext4", mount: "/", mib: total.saturating_sub(used) });
+        v
+    }
+
+    /// Everything that must be fixed before installing.
+    pub fn problems(&self) -> Vec<String> {
+        let mut p = Vec::new();
+        match &self.disk {
+            None => p.push("choose a disk".into()),
+            Some(_) => {
+                let root = self.plan().last().map(|r| r.mib).unwrap_or(0);
+                if root < 4096 {
+                    p.push("not enough space: root needs at least 4 GiB".into());
+                }
+            }
+        }
+        if self.root_password.is_none() {
+            p.push("set a root password".into());
+        }
+        p
+    }
+
+    pub fn extra_packages(&self) -> Vec<String> {
+        self.packages.split_whitespace().map(String::from).collect()
+    }
+}
+
+/// Console keymap name as Void's kbd knows it (/etc/rc.conf KEYMAP=).
+fn void_keymap(name: &str) -> &str {
+    match name {
+        "us-intl" => "us-acentos",
+        "br-latin1" => "br-latin1-us",
+        "de" => "de-latin1",
+        "de-nodeadkeys" => "de-latin1-nodeadkeys",
+        "fr" => "fr-latin9",
+        other => other,
+    }
+}
+
+pub const STEPS: &[&str] = &[
+    "Preparing disk",
+    "Partitioning",
+    "Formatting",
+    "Mounting",
+    "Installing base system (xbps)",
+    "Installing bootloader (Limine)",
+    "Configuring system",
+    "Creating users",
+    "Finishing",
+];
+
+pub enum Msg {
+    Step(usize),
+    Log(String),
+    Done(Result<(), String>),
+}
+
+pub fn spawn(cfg: Config, tx: Sender<Msg>) {
+    thread::spawn(move || {
+        let inst = Installer { cfg: &cfg, tx: &tx };
+        let r = inst.run();
+        if r.is_err() {
+            inst.cleanup();
+        }
+        let _ = tx.send(Msg::Done(r));
+    });
+}
+
+type R<T = ()> = Result<T, String>;
+
+struct Installer<'a> {
+    cfg: &'a Config,
+    tx: &'a Sender<Msg>,
+}
+
+impl Installer<'_> {
+    fn log(&self, s: impl Into<String>) {
+        let _ = self.tx.send(Msg::Log(s.into()));
+    }
+
+    fn step(&self, i: usize) {
+        let _ = self.tx.send(Msg::Step(i));
+        self.log(format!(":: {}", STEPS[i]));
+    }
+
+    /// Runs a command, streaming its output into the log line by line
+    /// (xbps download progress uses \r, so that splits lines too).
+    fn run_cmd(&self, cmd: &str, args: &[&str], input: Option<&str>, env: &[(&str, &str)]) -> R<String> {
+        self.run_full(cmd, args, input, env, input.is_some())
+    }
+
+    /// `secret`: the input is sensitive, so neither it nor the command's stdout goes to the log.
+    fn run_full(&self, cmd: &str, args: &[&str], input: Option<&str>, env: &[(&str, &str)], secret: bool) -> R<String> {
+        let shown = format!("$ {} {}", cmd, args.join(" "));
+        self.log(if secret { format!("{shown}  < (hidden)") } else { shown });
+        let mut child = Command::new(cmd)
+            .args(args)
+            .envs(env.iter().copied())
+            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("can't run {cmd}: {e}"))?;
+        if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let stderr = child.stderr.take().unwrap();
+        let tx = self.tx.clone();
+        let err_thread = thread::spawn(move || stream_lines(stderr, &tx, true));
+        // output of commands fed a secret (mkpasswd) stays out of the log
+        let stdout_text = stream_lines(child.stdout.take().unwrap(), self.tx, !secret);
+        let _ = err_thread.join();
+        let status = child.wait().map_err(|e| format!("{cmd}: {e}"))?;
+        if status.success() {
+            Ok(stdout_text)
+        } else {
+            Err(format!("{cmd} {} failed ({status})", args.join(" ")))
+        }
+    }
+
+    fn sh(&self, cmd: &str, args: &[&str]) -> R {
+        self.run_cmd(cmd, args, None, &[]).map(|_| ())
+    }
+
+    fn chroot(&self, args: &[&str]) -> R {
+        let mut a = vec![TARGET];
+        a.extend_from_slice(args);
+        self.sh("chroot", &a)
+    }
+
+    fn write(&self, path: &str, content: &str) -> R {
+        let full = format!("{TARGET}{path}");
+        self.log(format!("  write {path}"));
+        if let Some(parent) = Path::new(&full).parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        fs::write(&full, content).map_err(|e| format!("write {full}: {e}"))
+    }
+
+    fn append(&self, path: &str, content: &str) -> R {
+        let full = format!("{TARGET}{path}");
+        self.log(format!("  append {path}"));
+        if let Some(parent) = Path::new(&full).parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut f = OpenOptions::new().create(true).append(true).open(&full).map_err(|e| format!("{path}: {e}"))?;
+        f.write_all(content.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    fn copy(&self, from: &str, to: &str, mode: u32) -> R {
+        if let Some(parent) = Path::new(to).parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        self.log(format!("  copy {from} -> {to}"));
+        fs::copy(from, to).map_err(|e| format!("copy {from} -> {to}: {e}"))?;
+        fs::set_permissions(to, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        Path::new(&format!("{TARGET}{path}")).exists()
+    }
+
+    fn run(&self) -> R {
+        let cfg = self.cfg;
+        let disk = cfg.disk.clone().ok_or("no disk selected")?;
+
+        self.step(0);
+        self.release_disk(&disk);
+        self.wipe(&disk)?;
+
+        self.step(1);
+        let parts = self.partition(&disk)?;
+
+        self.step(2);
+        self.sh("mkdosfs", &["-n", "WIRED_ESP", &parts.esp])?;
+        let esp_uuid = vfat_serial(&parts.esp)?;
+        let swap_uuid = match &parts.swap {
+            Some(swap) => {
+                self.sh("mkswap", &["-L", "wired-swap", swap])?;
+                Some(swap_uuid(swap)?)
+            }
+            None => None,
+        };
+        let root_uuid = uuid::Uuid::new_v4().to_string();
+        self.sh("/usr/sbin/mke2fs", &["-q", "-F", "-t", "ext4", "-L", "wired", "-U", &root_uuid, &parts.root])?;
+
+        self.step(3);
+        fs::create_dir_all(TARGET).ok();
+        self.sh("mount", &["-t", "ext4", &parts.root, TARGET])?;
+        fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
+        self.sh("mount", &["-t", "vfat", "-o", "umask=0077", &parts.esp, &format!("{TARGET}/boot")])?;
+
+        self.step(4);
+        self.bootstrap()?;
+
+        self.step(5);
+        self.bootloader(&disk, &parts)?;
+
+        self.step(6);
+        self.configure(&root_uuid, &esp_uuid, swap_uuid.as_deref())?;
+
+        self.step(7);
+        self.users()?;
+
+        self.step(8);
+        self.mount_pseudo()?;
+        if self.exists("/usr/bin/xbps-reconfigure") {
+            // runs every package's configure script inside the new system (locales, ca-certs, shells...)
+            self.chroot(&["xbps-reconfigure", "-fa"])?;
+        } else {
+            self.log("  xbps-reconfigure not found in the new system, skipping");
+        }
+        self.umount_pseudo();
+        self.sh("sync", &[])?;
+        self.sh("umount", &[&format!("{TARGET}/boot")])?;
+        self.sh("umount", &[TARGET])?;
+        self.log("Installation complete.");
+        Ok(())
+    }
+
+    /// Best effort after a failure: leave nothing mounted.
+    fn cleanup(&self) {
+        self.umount_pseudo();
+        for m in [format!("{TARGET}/boot"), TARGET.to_string()] {
+            let _ = Command::new("umount").arg(&m).stderr(Stdio::null()).status();
+        }
+    }
+
+    fn release_disk(&self, disk: &Disk) {
+        self.cleanup();
+        if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+            for dev in mounts.lines().filter_map(|l| l.split_whitespace().next()) {
+                if dev.starts_with(&disk.path) {
+                    let _ = self.sh("umount", &["-l", dev]);
+                }
+            }
+        }
+        if let Ok(swaps) = fs::read_to_string("/proc/swaps") {
+            for dev in swaps.lines().skip(1).filter_map(|l| l.split_whitespace().next()) {
+                if dev.starts_with(&disk.path) {
+                    let _ = self.sh("swapoff", &[dev]);
+                }
+            }
+        }
+    }
+
+    /// Zero the first and last MiB: kills old partition tables (incl. backup GPT).
+    fn wipe(&self, disk: &Disk) -> R {
+        self.log(format!("  wiping partition tables on {}", disk.path));
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&disk.path)
+            .map_err(|e| format!("open {}: {e}", disk.path))?;
+        let zeros = vec![0u8; MIB as usize];
+        f.write_all(&zeros).map_err(|e| e.to_string())?;
+        if disk.size > 2 * MIB {
+            f.seek(SeekFrom::Start(disk.size - MIB)).map_err(|e| e.to_string())?;
+            f.write_all(&zeros).map_err(|e| e.to_string())?;
+        }
+        f.sync_all().map_err(|e| e.to_string())
+    }
+
+    fn partition(&self, disk: &Disk) -> R<Parts> {
+        let cfg = self.cfg;
+        let lb = disk.sector;
+        let lbs = if lb == 4096 { LogicalBlockSize::Lb4096 } else { LogicalBlockSize::Lb512 };
+        let total_lb = disk.size / lb;
+        let align = MIB / lb;
+
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&disk.path)
+            .map_err(|e| format!("open {}: {e}", disk.path))?;
+        let mbr = ProtectiveMBR::with_lb_size(u32::try_from(total_lb - 1).unwrap_or(u32::MAX));
+        mbr.overwrite_lba0(&mut f).map_err(|e| format!("protective MBR: {e}"))?;
+
+        let mut gpt = gpt::GptConfig::new()
+            .writable(true)
+            .logical_block_size(lbs)
+            .change_partition_count(true)
+            .create_from_device(f, None)
+            .map_err(|e| format!("GPT: {e}"))?;
+
+        let last_usable = gpt.header().last_usable;
+        let mut next = align; // first partition at 1 MiB
+        let mut id = 0u32;
+        let mut add = |gpt: &mut gpt::GptDisk<std::fs::File>,
+                       name: &str,
+                       mib: Option<u64>,
+                       ty: partition_types::Type,
+                       log: &dyn Fn(String)|
+         -> R<(u32, String)> {
+            id += 1;
+            let len = match mib {
+                Some(m) => m * MIB / lb,
+                None => (last_usable + 1 - next) / align * align,
+            };
+            if next + len > last_usable + 1 || len == 0 {
+                return Err(format!("partition '{name}' doesn't fit on the disk"));
+            }
+            gpt.add_partition_at(name, id, next, len, ty, 0)
+                .map_err(|e| format!("add partition {name}: {e}"))?;
+            let guid = gpt.partitions()[&id].part_guid.to_string();
+            log(format!("  #{id} {name:<12} {:>10}  start {}", crate::system::human(len * lb), next));
+            next += len.div_ceil(align) * align;
+            Ok((id, guid))
+        };
+        let log = |s: String| self.log(s);
+
+        let bios_id = if cfg.boot.bios() {
+            Some(add(&mut gpt, "BIOS boot", Some(1), partition_types::BIOS, &log)?.0)
+        } else {
+            None
+        };
+        let (esp_id, _) = add(&mut gpt, "EFI system", Some(cfg.esp_mib), partition_types::EFI, &log)?;
+        let swap_id = if cfg.swap_mib > 0 {
+            Some(add(&mut gpt, "Linux swap", Some(cfg.swap_mib), partition_types::LINUX_SWAP, &log)?.0)
+        } else {
+            None
+        };
+        let (root_id, root_partuuid) = add(&mut gpt, "Wired Linux", None, partition_types::LINUX_FS, &log)?;
+
+        gpt.write().map_err(|e| format!("writing GPT: {e}"))?;
+
+        self.sh("blockdev", &["--rereadpt", &disk.path])?;
+        let parts = Parts {
+            bios_index: bios_id,
+            esp: disk.part(esp_id),
+            swap: swap_id.map(|i| disk.part(i)),
+            root: disk.part(root_id),
+            root_partuuid,
+        };
+        for _ in 0..50 {
+            if Path::new(&parts.root).exists() && Path::new(&parts.esp).exists() {
+                return Ok(parts);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Err(format!("{} never showed up after partitioning", parts.root))
+    }
+
+    /// Install Void's base-system (+ extra packages) into /mnt with the live system's static xbps.
+    fn bootstrap(&self) -> R {
+        let cfg = self.cfg;
+        let mirror = cfg.mirror.trim_end_matches('/');
+        self.write("/etc/xbps.d/00-repository-main.conf", &format!("repository={mirror}\n"))?;
+        let mut ignore = String::from("# Wired Linux ships its own kernel (no initramfs) — keep Void's out.\n");
+        for p in IGNORED_PKGS {
+            ignore += &format!("ignorepkg={p}\n");
+        }
+        self.write("/etc/xbps.d/10-wired-ignore.conf", &ignore)?;
+        self.write(
+            "/etc/xbps.d/20-wired-repo.conf",
+            "# The Wired Linux repository (kernel, wired-install, w, artwork) — not published yet.\n\
+             # repository=https://example.invalid/wired/current\n",
+        )?;
+
+        // Trusted signing keys: Void's official ones ship with the live ISO. xbps never
+        // auto-accepts an unknown key (not even with -y), so an official mirror serving
+        // anything else fails here instead of being trusted.
+        let keys = format!("{TARGET}/var/db/xbps/keys");
+        fs::create_dir_all(&keys).map_err(|e| e.to_string())?;
+        for k in fs::read_dir("/var/db/xbps/keys").map_err(|e| format!("/var/db/xbps/keys: {e}"))?.flatten() {
+            let name = k.file_name().to_string_lossy().to_string();
+            self.copy(&k.path().to_string_lossy(), &format!("{keys}/{name}"), 0o644)?;
+        }
+        let official = MIRRORS.iter().any(|(u, _)| *u == mirror);
+        let answer = if official {
+            None
+        } else {
+            self.log("  custom mirror: its signing key will be accepted on first use");
+            Some("y\n")
+        };
+
+        let mut pkgs = vec!["base-system".to_string()];
+        pkgs.extend(cfg.extra_packages());
+        let mut args: Vec<&str> = vec!["-S", "-y", "-r", TARGET];
+        args.extend(pkgs.iter().map(String::as_str));
+        self.run_full(
+            "xbps-install",
+            &args,
+            answer,
+            &[("XBPS_ARCH", "x86_64"), ("SSL_CA_CERT_FILE", CA_BUNDLE)],
+            false,
+        )?;
+        Ok(())
+    }
+
+    fn bootloader(&self, disk: &Disk, parts: &Parts) -> R {
+        let cfg = self.cfg;
+        let boot = format!("{TARGET}/boot");
+        self.copy(&format!("{WIRED_LIB}/vmlinuz"), &format!("{boot}/vmlinuz-wired"), 0o644)?;
+        if cfg.boot.uefi() {
+            self.copy(&format!("{WIRED_LIB}/limine/BOOTX64.EFI"), &format!("{boot}/EFI/BOOT/BOOTX64.EFI"), 0o644)?;
+        }
+        if cfg.boot.bios() {
+            self.copy(
+                &format!("{WIRED_LIB}/limine/limine-bios.sys"),
+                &format!("{boot}/limine/limine-bios.sys"),
+                0o644,
+            )?;
+        }
+        // "ro": runit's core services fsck the root fs, then remount it rw via fstab
+        let root = format!("root=PARTUUID={} ro rootwait", parts.root_partuuid);
+        let conf = format!(
+            "# Limine config — see https://github.com/limine-bootloader/limine/blob/trunk/CONFIG.md\n\
+             timeout: 3\n\
+             interface_branding: Wired Linux\n\
+             interface_branding_colour: 5\n\
+             \n\
+             /Wired Linux\n\
+             \x20   protocol: linux\n\
+             \x20   path: boot():/vmlinuz-wired\n\
+             \x20   cmdline: {root} {}\n\
+             \n\
+             /Wired Linux (verbose boot)\n\
+             \x20   protocol: linux\n\
+             \x20   path: boot():/vmlinuz-wired\n\
+             \x20   cmdline: {root}\n",
+            cfg.kernel_params.trim()
+        );
+        self.write("/boot/limine/limine.conf", &conf)?;
+        if let (true, Some(idx)) = (cfg.boot.bios(), parts.bios_index) {
+            self.sh("sync", &[])?;
+            self.sh("/usr/sbin/limine", &["bios-install", &disk.path, &idx.to_string()])?;
+        }
+        Ok(())
+    }
+
+    fn configure(&self, root_uuid: &str, esp_uuid: &str, swap_uuid: Option<&str>) -> R {
+        let cfg = self.cfg;
+        let host = &cfg.hostname;
+        self.write("/etc/hostname", &format!("{host}\n"))?;
+        self.write("/etc/hosts", &format!("127.0.0.1 localhost\n127.0.1.1 {host}\n::1 localhost\n"))?;
+
+        // fstab
+        let mut fstab = String::from(
+            "# /etc/fstab — written by wired-install\n\
+             # <device>                                  <mount>  <type>  <options>              <dump> <pass>\n",
+        );
+        fstab += &format!("UUID={root_uuid:<40}  /        ext4    defaults               0      1\n");
+        fstab += &format!("UUID={esp_uuid:<40}  /boot    vfat    defaults,umask=0077    0      2\n");
+        if let Some(s) = swap_uuid {
+            fstab += &format!("UUID={s:<40}  none     swap    sw                     0      0\n");
+        }
+        fstab += "tmpfs                                       /tmp     tmpfs   defaults,nosuid,nodev  0      0\n";
+        self.write("/etc/fstab", &fstab)?;
+        fs::create_dir_all(format!("{TARGET}/tmp")).map_err(|e| e.to_string())?;
+        fs::set_permissions(format!("{TARGET}/tmp"), fs::Permissions::from_mode(0o1777)).ok();
+
+        // timezone: symlink into the new system's tzdata, or copy ours if it has none
+        let lt = format!("{TARGET}/etc/localtime");
+        let _ = fs::remove_file(&lt);
+        if self.exists(&format!("/usr/share/zoneinfo/{}", cfg.timezone)) {
+            self.log(format!("  link /etc/localtime -> /usr/share/zoneinfo/{}", cfg.timezone));
+            symlink(format!("/usr/share/zoneinfo/{}", cfg.timezone), &lt).map_err(|e| e.to_string())?;
+        } else {
+            self.copy(&format!("{ZONEINFO_DIR}/{}", cfg.timezone), &lt, 0o644)?;
+        }
+
+        // keyboard + hardware clock (runit reads /etc/rc.conf)
+        self.append(
+            "/etc/rc.conf",
+            &format!(
+                "\n# --- set by wired-install ---\nKEYMAP=\"{}\"\nHARDWARECLOCK=\"UTC\"\n",
+                void_keymap(&cfg.keymap)
+            ),
+        )?;
+
+        // locale: enable it in glibc-locales (generated by xbps-reconfigure later)
+        self.write("/etc/locale.conf", &format!("LANG={}\nLC_COLLATE=C\n", cfg.locale))?;
+        let libc_locales = format!("{TARGET}/etc/default/libc-locales");
+        if let Ok(text) = fs::read_to_string(&libc_locales) {
+            let want = format!("#{} ", cfg.locale);
+            let new: String = text
+                .lines()
+                .map(|l| if l.starts_with(&want) { l[1..].to_string() } else { l.to_string() })
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.log(format!("  enable {} in /etc/default/libc-locales", cfg.locale));
+            fs::write(&libc_locales, new + "\n").map_err(|e| e.to_string())?;
+        }
+
+        // runit services
+        if self.exists("/etc/sv") {
+            let mut services = vec!["dhcpcd".to_string(), "agetty-tty1".into(), "agetty-tty2".into(), "agetty-tty3".into()];
+            if cfg.kernel_params.contains("console=ttyS0") {
+                services.push("agetty-ttyS0".into());
+            }
+            for s in services {
+                if !self.exists(&format!("/etc/sv/{s}")) {
+                    self.log(format!("  service {s} not available, skipping"));
+                    continue;
+                }
+                let link = format!("{TARGET}/etc/runit/runsvdir/default/{s}");
+                if Path::new(&link).symlink_metadata().is_err() {
+                    fs::create_dir_all(format!("{TARGET}/etc/runit/runsvdir/default")).ok();
+                    self.log(format!("  enable service {s}"));
+                    symlink(format!("/etc/sv/{s}"), &link).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+
+        // sudo for the wheel group
+        if self.exists("/usr/bin/sudo") {
+            self.write("/etc/sudoers.d/wheel", "%wheel ALL=(ALL:ALL) ALL\n")?;
+            fs::set_permissions(format!("{TARGET}/etc/sudoers.d/wheel"), fs::Permissions::from_mode(0o440)).ok();
+        }
+
+        // Wired's own bits on top of Void
+        self.copy("/usr/bin/w", &format!("{TARGET}/usr/local/bin/w"), 0o755)?;
+        self.copy("/usr/bin/fetch", &format!("{TARGET}/usr/local/bin/fetch"), 0o755)?;
+        let version = fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION_ID=").map(|v| v.trim_matches('"').to_string())))
+            .unwrap_or_else(|| "unknown".into());
+        self.write(
+            "/etc/wired-release",
+            &format!("NAME=\"Wired Linux\"\nVERSION_ID={version}\nBASE=\"Void Linux (glibc)\"\n"),
+        )?;
+        self.write(
+            "/etc/profile.d/wired.sh",
+            "# Wired Linux: system info once per login, only on a real terminal\n\
+             if [ -t 1 ] && [ -z \"$WIRED_WELCOMED\" ] && [ -x /usr/local/bin/fetch ]; then\n\
+             \x20   export WIRED_WELCOMED=1\n\
+             \x20   /usr/local/bin/fetch\n\
+             fi\n",
+        )?;
+        Ok(())
+    }
+
+    fn users(&self) -> R {
+        let cfg = self.cfg;
+        let root_pw = cfg.root_password.as_deref().ok_or("no root password")?;
+        let days = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() / 86400).unwrap_or(0);
+
+        let root_hash = self.hash(root_pw)?;
+        self.set_shadow("root", &root_hash, days)?;
+
+        let Some(u) = &cfg.user else { return Ok(()) };
+
+        let passwd_path = format!("{TARGET}/etc/passwd");
+        let passwd = fs::read_to_string(&passwd_path).map_err(|e| format!("/etc/passwd: {e}"))?;
+        if passwd.lines().any(|l| l.split(':').next() == Some(u.name.as_str())) {
+            return Err(format!("user '{}' already exists in the new system", u.name));
+        }
+        let uid = (1000..60000)
+            .find(|id| !passwd.lines().any(|l| l.split(':').nth(2) == Some(&id.to_string())))
+            .unwrap_or(1000);
+        let shell = if self.exists("/bin/bash") { "/bin/bash" } else { "/bin/sh" };
+        self.append("/etc/passwd", &format!("{0}:x:{uid}:{uid}:{0}:/home/{0}:{shell}\n", u.name))?;
+        self.append("/etc/group", &format!("{}:x:{uid}:\n", u.name))?;
+        let groups = ["wheel", "audio", "video", "input", "storage", "cdrom", "optical", "plugdev", "kvm", "users"];
+        self.add_to_groups(&u.name, &groups)?;
+        let hash = self.hash(&u.password)?;
+        self.set_shadow(&u.name, &hash, days)?;
+
+        let home = format!("{TARGET}/home/{}", u.name);
+        fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+        if self.exists("/etc/skel") {
+            self.sh("cp", &["-a", &format!("{TARGET}/etc/skel/."), &home])?;
+        }
+        self.sh("chown", &["-R", &format!("{uid}:{uid}"), &home])?;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).ok();
+        Ok(())
+    }
+
+    /// SHA-512 crypt hash, made by the live system's BusyBox (password via stdin).
+    fn hash(&self, pw: &str) -> R<String> {
+        let out = self.run_cmd("mkpasswd", &["-m", "sha512"], Some(&format!("{pw}\n")), &[])?;
+        // BusyBox may print a "Password:" prompt before the hash
+        out.split_whitespace()
+            .find(|t| t.starts_with("$6$"))
+            .map(String::from)
+            .ok_or_else(|| "mkpasswd didn't produce a SHA-512 hash".into())
+    }
+
+    fn set_shadow(&self, user: &str, hash: &str, days: u64) -> R {
+        let path = format!("{TARGET}/etc/shadow");
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let mut found = false;
+        let mut lines: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let mut f: Vec<&str> = l.split(':').collect();
+                if f.first() == Some(&user) && f.len() >= 2 {
+                    found = true;
+                    f[1] = hash;
+                    if f.len() > 2 {
+                        let d = days.to_string();
+                        return f.iter().enumerate().map(|(i, v)| if i == 2 { d.as_str() } else { v }).collect::<Vec<_>>().join(":");
+                    }
+                    f.join(":")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect();
+        if !found {
+            lines.push(format!("{user}:{hash}:{days}:0:99999:7:::"));
+        }
+        self.log(format!("  set password for {user}"));
+        fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())
+    }
+
+    fn add_to_groups(&self, user: &str, groups: &[&str]) -> R {
+        let path = format!("{TARGET}/etc/group");
+        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let mut added = Vec::new();
+        let new: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let f: Vec<&str> = l.splitn(4, ':').collect();
+                if f.len() == 4 && groups.contains(&f[0]) {
+                    added.push(f[0].to_string());
+                    let members = if f[3].is_empty() { user.to_string() } else { format!("{},{user}", f[3]) };
+                    format!("{}:{}:{}:{members}", f[0], f[1], f[2])
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect();
+        self.log(format!("  add {user} to groups: {}", added.join(", ")));
+        fs::write(&path, new.join("\n") + "\n").map_err(|e| e.to_string())
+    }
+
+    fn mount_pseudo(&self) -> R {
+        for (fs_type, dir) in [("proc", "proc"), ("sysfs", "sys"), ("devtmpfs", "dev")] {
+            let target = format!("{TARGET}/{dir}");
+            fs::create_dir_all(&target).ok();
+            self.sh("mount", &["-t", fs_type, fs_type, &target])?;
+        }
+        Ok(())
+    }
+
+    fn umount_pseudo(&self) {
+        for dir in ["dev", "sys", "proc"] {
+            let _ = Command::new("umount").arg(format!("{TARGET}/{dir}")).stderr(Stdio::null()).status();
+        }
+    }
+}
+
+/// Reads a pipe and sends every line (split on \n and \r) to the log; returns all of it.
+fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool) -> String {
+    let mut all = String::new();
+    let mut reader = BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        // read until \n, then also split on \r
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let chunk = String::from_utf8_lossy(&buf).to_string();
+                all.push_str(&chunk);
+                if !log {
+                    continue;
+                }
+                for part in chunk.split(['\r', '\n']) {
+                    if !part.trim().is_empty() {
+                        let _ = tx.send(Msg::Log(format!("  {}", part.trim_end())));
+                    }
+                }
+            }
+        }
+    }
+    all
+}
+
+struct Parts {
+    bios_index: Option<u32>,
+    esp: String,
+    swap: Option<String>,
+    root: String,
+    root_partuuid: String,
+}
+
+fn read_at(dev: &str, off: u64, len: usize) -> R<Vec<u8>> {
+    let mut f = fs::File::open(dev).map_err(|e| format!("{dev}: {e}"))?;
+    f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; len];
+    f.read_exact(&mut buf).map_err(|e| e.to_string())?;
+    Ok(buf)
+}
+
+/// FAT32 volume serial (offset 0x43) as shown by blkid: "ABCD-1234"
+fn vfat_serial(dev: &str) -> R<String> {
+    let b = read_at(dev, 0x43, 4)?;
+    let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    Ok(format!("{:04X}-{:04X}", n >> 16, n & 0xffff))
+}
+
+/// Swap UUID lives at offset 1036 of the swap header.
+fn swap_uuid(dev: &str) -> R<String> {
+    let b = read_at(dev, 1036, 16)?;
+    if b.iter().all(|&x| x == 0) {
+        return Err("mkswap didn't write a UUID".into());
+    }
+    Ok(uuid::Uuid::from_slice(&b).map_err(|e| e.to_string())?.to_string())
+}
