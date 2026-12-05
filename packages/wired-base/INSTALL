@@ -11,4 +11,10 @@ for f in /etc/xbps.d/10-wired-ignore.conf /etc/xbps.d/20-wired-repo.conf; do
             echo "wired-base: removed $f (now in /usr/share/xbps.d)" ;;
     esac
 done
+# /etc/os-release says Wired Linux (ID_LIKE=void), for fastfetch and anything else that reads it
+if [ -f /usr/lib/wired/os-release ] && ! cmp -s /usr/lib/wired/os-release /etc/os-release; then
+    rm -f /etc/os-release
+    cp /usr/lib/wired/os-release /etc/os-release
+    chmod 644 /etc/os-release
+fi
 exit 0

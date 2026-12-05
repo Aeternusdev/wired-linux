@@ -1,4 +1,8 @@
 NAME="Wired Linux"
-PRETTY_NAME="Wired Linux 0.8.2"
+PRETTY_NAME="Wired Linux 0.9.1"
 ID=wired
+ID_LIKE=void
 VERSION_ID=0.9.1
+BUILD_ID=rolling
+ANSI_COLOR="1;35"
+HOME_URL="https://lainiwakura.cc/wired"

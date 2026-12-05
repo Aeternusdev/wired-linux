@@ -167,7 +167,9 @@ Everything Wired adds on top of Void that should follow updates is in the `wired
 so `w -Syu` brings it to installed systems: `w`, `fetch` and the login `fetch`
 (`/etc/profile.d/wired.sh`), `wired-kernel` and dracut's settings, `wired-snapshot`, `wifi`, the
 Wired version (`/usr/lib/wired-release`), the `ignorepkg` list and the Wired repository with its
-signing key (`/usr/share/xbps.d/`, `/var/db/xbps/keys/`), and runit services: `wired-zram`,
+signing key (`/usr/share/xbps.d/`, `/var/db/xbps/keys/`), `/etc/os-release` (Wired Linux,
+`ID_LIKE=void`: what fastfetch and other tools read; Void's `base-files` doesn't extract its
+own), and runit services: `wired-zram`,
 `wired-wifi` and `wired-greetd` (enabled by the installer when they apply). To change one of the xbps files, copy it to
 `/etc/xbps.d/` under the same name: that copy wins. (Installs from before 0.8.2 had generated
 copies there; `wired-base` removes them so its own take effect.) The installer itself only lives

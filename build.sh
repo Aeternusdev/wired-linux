@@ -39,6 +39,7 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 ROOT=$PWD
 . overlay/etc/os-release
+PRETTY_NAME="$NAME $VERSION_ID"     # only VERSION_ID needs bumping in overlay/etc/os-release
 KERNEL=${KERNEL:-7.3}
 STABLE=https://github.com/gregkh/linux.git
 ISO="$ROOT/out/wired-linux-${VERSION_ID}.iso"
@@ -432,6 +433,10 @@ install -Dm755 packages/wired-base/sv/wired-greetd/log/run "$B/etc/sv/wired-gree
 ln -sf /run/runit/supervise.greetd-log "$B/etc/sv/wired-greetd/log/supervise"
 chmod 644 "$B/etc/sv/wired-zram/conf"
 printf 'NAME="Wired Linux"\nVERSION_ID=%s\nBASE="Void Linux (glibc)"\n' "$VERSION_ID" > "$B/usr/lib/wired-release"
+# /etc/os-release (what fastfetch & co. read) is Wired's: wired-base keeps it there (INSTALL and
+# at every boot), Void's base-files doesn't extract its own (noextract in 10-wired-ignore.conf)
+install -d "$B/usr/lib/wired"
+sed "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" overlay/etc/os-release > "$B/usr/lib/wired/os-release"
 if [ -f "$WORK/wired-repo/url" ]; then
     install -Dm644 -t "$B/var/db/xbps/keys" "$WORK"/wired-repo/keys/*.plist
     printf '# The Wired Linux repository (wired-base; signed, key in /var/db/xbps/keys)\nrepository=%s\n' \
@@ -450,6 +455,7 @@ log "Building root filesystem"
 mkdir -p "$R"/{bin,sbin,usr/bin,usr/sbin,etc,proc,sys,dev,tmp,run,root,var/log,mnt}
 chmod 1777 "$R/tmp"
 cp -a overlay/. "$R/"
+sed -i "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" "$R/etc/os-release"
 # scripts must stay executable even if a copy of the repo lost the bits (init can't run rcS)
 chmod 755 "$R/etc/init.d/rcS" "$R/etc/init.d/rcK"
 for f in overlay/usr/bin/*; do chmod 755 "$R/usr/bin/${f##*/}"; done
