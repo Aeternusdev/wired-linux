@@ -1,0 +1,7 @@
+#!/bin/sh
+# linux-wired package hook: after a removal (not an update, where INSTALL takes over),
+# drop the kernel from the boot menu. wired-kernel refuses to empty the menu.
+[ "$1" = post ] && [ "$4" != yes ] || exit 0
+command -v wired-kernel >/dev/null 2>&1 || exit 0
+wired-kernel update || echo "!! wired-kernel failed; run it again after fixing the error above"
+exit 0

@@ -1,0 +1,201 @@
+#!/bin/sh
+# wired-kernel — keeps Wired Linux's kernels bootable.
+#
+# For the newest kernels in /usr/lib/modules (the default one and the previous one, plus the
+# running one if it's older): copy each image to the EFI partition, build its initramfs with
+# dracut and write limine.conf. The linux-wired package runs it after every install, update or
+# removal; run it by hand after changing the settings.
+#
+#   wired-kernel [update]   sync kernel images, initramfs and limine.conf
+#   wired-kernel rebuild    the same, rebuilding every initramfs (after changing dracut's config)
+#   wired-kernel list       the installed kernels and which ones boot
+#
+# Settings: /etc/wired-boot.conf (written by wired-install, or read back from limine.conf on
+# systems installed before 0.8). Extra Limine entries, e.g. other systems to chainload:
+# /etc/wired-boot/extra.conf
+set -eu
+
+CONF=/etc/wired-boot.conf
+EXTRA=/etc/wired-boot/extra.conf
+MODDIR=/usr/lib/modules
+KEEP=2
+RUNNING=${WIRED_KERNEL_RUNNING:-$(uname -r)}
+
+msg() { printf '\033[1;35m>>\033[0m %s\n' "$*"; }
+die() { printf 'wired-kernel: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    sed -n '2,/^set -eu/{/^set -eu/d; s/^# \{0,1\}//; p}' "$0"
+}
+
+# kernels that have an image, newest first
+kernels() {
+    for d in "$MODDIR"/*/; do
+        [ -f "${d}vmlinuz" ] && basename "$d"
+    done | sort -rV
+}
+
+contains() { # contains WORD LIST...
+    w=$1; shift
+    for x; do [ "$x" = "$w" ] && return 0; done
+    return 1
+}
+
+# Systems installed before 0.8 have no /etc/wired-boot.conf: read the settings back from
+# their limine.conf, keep their other entries, and keep their kernel as the fallback.
+setup() {
+    c=
+    for f in /boot/EFI/wired/limine.conf /boot/limine/limine.conf; do
+        [ -f "$f" ] && { c=$f; break; }
+    done
+    [ -n "$c" ] || return 1
+    line=$(sed -n 's/^[[:space:]]*cmdline:[[:space:]]*//p' "$c" | head -n 1)
+    partuuid= params=
+    for w in $line; do
+        case "$w" in
+            root=PARTUUID=*) partuuid=${w#root=PARTUUID=} ;;
+            ro|rootwait) ;;
+            *) params="${params:+$params }$w" ;;
+        esac
+    done
+    [ -n "$partuuid" ] || return 1
+    timeout=$(sed -n 's/^timeout:[[:space:]]*//p' "$c" | head -n 1)
+    case "$c" in /boot/limine/*) dir=/boot ;; *) dir=${c%/*} ;; esac
+
+    mkdir -p "${EXTRA%/*}"
+    # every entry that isn't Wired's own (chainloaded systems...)
+    awk '/^\// { keep = ($0 !~ /^\/Wired Linux/) } keep' "$c" > "$EXTRA"
+    cat > "$CONF" <<EOC
+# Wired Linux boot settings, read by wired-kernel (run it after editing this file)
+ESP=/boot
+KERNEL_DIR=$dir
+LIMINE_CONF=$c
+ROOT_PARTUUID=$partuuid
+CMDLINE="$params"
+TIMEOUT=${timeout:-3}
+EOC
+    msg "created $CONF from $c"
+
+    # 0.7 copied the kernel only to the ESP: put it next to its modules so it stays bootable
+    if [ -f "$dir/vmlinuz-wired" ] && [ -d "$MODDIR/$RUNNING" ] && [ ! -f "$MODDIR/$RUNNING/vmlinuz" ]; then
+        cp "$dir/vmlinuz-wired" "$MODDIR/$RUNNING/vmlinuz"
+        msg "kept the running kernel $RUNNING as a fallback"
+    fi
+}
+
+entry() { # entry TITLE KVER CMDLINE
+    printf '\n/%s\n    protocol: linux\n    path: boot():%s/vmlinuz-%s\n    module_path: boot():%s/initramfs-%s.img\n    cmdline: %s\n' \
+        "$1" "$REL" "$2" "$REL" "$2" "$(echo $3)"
+}
+
+write_limine() { # write_limine KVER... (default first)
+    root="root=PARTUUID=$ROOT_PARTUUID ro rootwait"
+    newest=$1
+    tmp="$LIMINE_CONF.new"
+    {
+        echo "# Limine config — written by wired-kernel. Don't edit it: change /etc/wired-boot.conf"
+        echo "# (or /etc/wired-boot/extra.conf for more entries) and run wired-kernel."
+        echo "timeout: ${TIMEOUT:-3}"
+        echo "interface_branding: Wired Linux"
+        echo "interface_branding_colour: 5"
+        entry "Wired Linux" "$newest" "$root ${CMDLINE:-}"
+        entry "Wired Linux (verbose boot)" "$newest" "$root"
+        entry "Wired Linux (safe graphics: nomodeset)" "$newest" "$root ${CMDLINE:-} nomodeset"
+        shift
+        for k; do
+            entry "Wired Linux (previous kernel $k)" "$k" "$root ${CMDLINE:-}"
+        done
+        if [ -s "$EXTRA" ]; then
+            echo
+            cat "$EXTRA"
+        fi
+    } > "$tmp"
+    mv "$tmp" "$LIMINE_CONF"
+}
+
+update() {
+    if [ ! -f "$CONF" ] && ! setup; then
+        echo "wired-kernel: $CONF doesn't exist yet (system not set up), nothing to do"
+        return 0
+    fi
+    . "$CONF"
+    : "${ESP:?missing in $CONF}" "${KERNEL_DIR:?missing in $CONF}" "${LIMINE_CONF:?missing in $CONF}" "${ROOT_PARTUUID:?missing in $CONF}"
+    if [ -z "${WIRED_KERNEL_NO_MOUNTCHECK:-}" ]; then
+        mountpoint -q "$ESP" || die "the EFI partition isn't mounted at $ESP"
+    fi
+    REL=${KERNEL_DIR#"$ESP"}
+
+    all=$(kernels)
+    [ -n "$all" ] || die "no kernel in $MODDIR — leaving the boot menu as it is"
+    keep=$(printf '%s\n' $all | head -n "$KEEP")
+    # never drop the kernel that's running right now
+    if [ -f "$MODDIR/$RUNNING/vmlinuz" ] && ! contains "$RUNNING" $keep; then
+        keep="$keep $RUNNING"
+    fi
+
+    mkdir -p "$KERNEL_DIR"
+    for k in $keep; do
+        img="$KERNEL_DIR/vmlinuz-$k"
+        ird="$KERNEL_DIR/initramfs-$k.img"
+        fresh=
+        if [ ! -f "$img" ] || [ "$(sha256sum < "$MODDIR/$k/vmlinuz")" != "$(sha256sum < "$img")" ]; then
+            msg "kernel $k -> $img"
+            cp "$MODDIR/$k/vmlinuz" "$img.new"
+            mv "$img.new" "$img"
+            fresh=1
+        fi
+        if [ -n "$fresh" ] || [ -n "${REBUILD:-}" ] || [ ! -s "$ird" ]; then
+            msg "initramfs $k -> $ird"
+            dracut --force --kver "$k" "$ird.new"
+            mv "$ird.new" "$ird"
+        fi
+    done
+
+    # shellcheck disable=SC2086
+    write_limine $keep
+    set -- $keep
+    first=$1; shift
+    msg "boot menu: $first (default)${*:+, previous: $*} -> $LIMINE_CONF"
+
+    # clean up: images of kernels no longer kept (and pre-0.8 names), then module trees that
+    # no installed package owns any more (old versions the package manager preserved)
+    for f in "$KERNEL_DIR"/vmlinuz-* "$KERNEL_DIR"/initramfs-*.img "$KERNEL_DIR/wired-fw.cpio"; do
+        [ -e "$f" ] || continue
+        k=${f##*/}; k=${k#vmlinuz-}; k=${k#initramfs-}; k=${k%.img}
+        if ! contains "$k" $keep; then
+            rm -f "$f"
+            msg "removed ${f#"$ESP"} from the EFI partition"
+        fi
+    done
+    for k in $all; do
+        contains "$k" $keep && continue
+        if command -v xbps-query >/dev/null && [ -n "$(xbps-query -o "$MODDIR/$k/vmlinuz" 2>/dev/null)" ]; then
+            continue
+        fi
+        rm -rf "${MODDIR:?}/$k"
+        msg "removed old kernel $k"
+    done
+    sync
+}
+
+list() {
+    n=0
+    for k in $(kernels); do
+        n=$((n + 1))
+        tag=
+        [ "$n" -eq 1 ] && tag="default"
+        [ "$n" -eq 2 ] && tag="previous"
+        [ "$k" = "$RUNNING" ] && tag="${tag:+$tag, }running"
+        printf '%-28s %s\n' "$k" "$tag"
+    done
+}
+
+case "${1:-update}" in
+    update|rebuild)
+        [ "$(id -u)" -eq 0 ] || die "run it as root"
+        [ "${1:-update}" = rebuild ] && REBUILD=1
+        update ;;
+    list) list ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 1 ;;
+esac

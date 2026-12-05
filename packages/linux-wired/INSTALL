@@ -1,0 +1,10 @@
+#!/bin/sh
+# linux-wired package hook (xbps runs it inside the system): $1 = pre|post, $2 = package,
+# $3 = version, $4 = yes on update. After the files are in place, put the kernel in the boot menu.
+[ "$1" = post ] || exit 0
+command -v wired-kernel >/dev/null 2>&1 || exit 0
+if ! wired-kernel update; then
+    echo "!! wired-kernel failed: linux-wired $3 is installed but may not be in the boot menu yet."
+    echo "!! Fix the error above, then run: wired-kernel update"
+fi
+exit 0

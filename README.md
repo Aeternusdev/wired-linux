@@ -1,7 +1,8 @@
 # Wired Linux
 
-A small Linux distro: mainline Linux (straight from Linus Torvalds' tree, compiled from source)
-on top of a **Void Linux (glibc)** base. The ISO boots into a BusyBox live root shell, Arch-style;
+A small Linux distro: Linux stable (Greg Kroah-Hartman's tree, compiled from source with Wired's
+config and shipped as the `linux-wired` package) on top of a **Void Linux (glibc)** base. The ISO
+boots into a BusyBox live root shell, Arch-style;
 `wired-install` installs Void's `base-system` with xbps, Wired's kernel, the Limine bootloader and,
 if you want one, a desktop (GNOME, KDE Plasma, Xfce, Sway or labwc), and `w` gives you
 pacman-style package management (`w -Syu`). AMD GPUs get the full `amdgpu` driver from boot.
@@ -17,9 +18,9 @@ sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
                  cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates zstd
 # plus Rust: https://rustup.rs
 
-./build.sh            # -> out/wired-linux-0.7.0.iso
+./build.sh            # -> out/wired-linux-0.8.0.iso
 ./build.sh run        # build + boot in QEMU (KVM=1 ./build.sh run for speed)
-KERNEL=7.4 ./build.sh # any tag from github.com/torvalds/linux
+KERNEL=7.4 ./build.sh # a series (its newest stable release, 7.3 by default) or exact: KERNEL=7.3.5
 LINUX_FIRMWARE=20261110 ./build.sh   # pin a linux-firmware tag (default: latest)
 ```
 
@@ -34,7 +35,7 @@ only redo what changed. The installer needs internet access (it downloads Void p
 truncate -s 8G disk.img
 # UEFI (needs the ovmf package); drop -bios ... for BIOS
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd \
-    -cdrom out/wired-linux-0.7.0.iso -drive file=disk.img,format=raw
+    -cdrom out/wired-linux-0.8.0.iso -drive file=disk.img,format=raw
 # in the live shell:  wired-install
 # then boot the installed system without the ISO:
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
@@ -48,7 +49,7 @@ follows your host pointer (the default PS/2 mouse only moves after Ctrl+Alt+G gr
 ## Flash to a USB stick
 
 ```sh
-sudo dd if=out/wired-linux-0.7.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=out/wired-linux-0.8.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 (or just drop the .iso on a Ventoy stick)
 
@@ -119,9 +120,9 @@ What it does (erase mode):
    locale in `/etc/locale.conf` + `/etc/default/libc-locales`, runit services (`dhcpcd`, gettys),
    `%wheel` in sudoers; the desktop's services (display manager, dbus, elogind, NetworkManager)
 6. Users (SHA-512 passwords), then `xbps-reconfigure -fa` inside the new system
-7. Kernel modules into `/usr/lib/modules/<version>`, `depmod`, and a host-only initramfs built by
-   `dracut` (settings in `/etc/dracut.conf.d/10-wired.conf`)
-8. Wired bits: `w` and `fetch` in `/usr/local/bin`, `/etc/wired-release`
+7. The `linux-wired` and `wired-base` packages from the ISO's local repository, `/etc/wired-boot.conf`,
+   then `wired-kernel`: kernel + host-only initramfs (dracut) on the ESP and `limine.conf`
+8. Wired bits: `/etc/wired-release`, the login `fetch`
 
 Limine's menu also has a *safe graphics (nomodeset)* entry, which falls back to the firmware
 framebuffer if the GPU driver ever misbehaves.
@@ -141,8 +142,35 @@ that create input devices are **modules**: `amdgpu`, `usbhid`/`hid-generic`, `ps
   `modprobe`, and `mdev` does the same for anything plugged in later. The whole `amdgpu/` firmware
   set (zstd-compressed, ~30 MB) is in the live system, so any AMD card works right away.
 
-The initramfs is built once by `wired-install`; after a kernel update run
-`dracut --force --kver <version> <path from limine.conf>`.
+### Kernel updates
+
+The kernel is a package, `linux-wired`, so `w -Syu` updates it like anything else once a newer one
+is in the Wired repository. Its hooks run **`wired-kernel`** (from `wired-base`), which:
+
+- copies the newest kernel and the previous one to the ESP (plus the running one, if it's older)
+  and builds their initramfs with dracut;
+- writes `limine.conf`: *Wired Linux* boots the newest, *Wired Linux (previous kernel …)* the one
+  before. If an update breaks booting, pick that entry;
+- removes older kernels, both from the ESP and from `/usr/lib/modules` (the package is marked
+  "preserve", so xbps leaves the previous version's files for wired-kernel to manage).
+
+Settings live in `/etc/wired-boot.conf` (kernel command line, menu timeout, where the ESP and the
+kernels are); entries for other systems in `/etc/wired-boot/extra.conf`. Edit them and run
+`wired-kernel`. `wired-kernel rebuild` rebuilds every initramfs (after changing dracut's config),
+`wired-kernel list` shows which kernel boots by default.
+
+Systems installed with 0.7 can switch with `w -Sy linux-wired`: wired-kernel reads their settings
+back from `limine.conf`, keeps their old kernel as the previous one, and takes over from there.
+
+### Publishing packages
+
+`build.sh` leaves the packages in `out/repo/x86_64/` (`linux-wired-<version>_<rev>`,
+`wired-base-<Wired version>_1`) and also ships them in the ISO. `./build.sh publish` copies them
+to `~/wired/repo/x86_64/` and runs `~/wired/publish-repo.sh`, which indexes, signs (with the
+private key, kept out of this tree) and uploads them to R2; `REPO_DIR` and `PUBLISH_SCRIPT`
+override those paths. The static `xbps-rindex` from the build goes first in `PATH`, so the host
+doesn't need xbps. Bump `KERNEL_REV` when only the kernel config changed, so installed systems
+see an update.
 
 ## w (package manager)
 
@@ -190,6 +218,8 @@ Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` 
 | `kernel/wired.config` | kernel options on top of `x86_64_defconfig` (boot essentials built in, the rest as modules) |
 | `installer/` | `wired-install` source (Rust) |
 | `repo/` | Wired's package repository: URL + public signing key |
+| `packages/linux-wired/` | the kernel package's hooks (run `wired-kernel` after install/removal) |
+| `packages/wired-base/` | `wired-kernel` and dracut's settings, packaged with `w` and `fetch` |
 | `vm.sh` | test VM: `./vm.sh new` (fresh disk + ISO), `./vm.sh` (boot the install) |
 | `w/` | `w`, the pacman-style package manager front-end for xbps (Rust) |
 | `overlay/` | copied as-is on top of the root filesystem — edit this to customize |

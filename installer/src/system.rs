@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 pub const KEYMAP_DIR: &str = "/usr/share/keymaps";
 pub const ZONEINFO_DIR: &str = "/usr/share/zoneinfo";
 pub const WIRED_LIB: &str = "/usr/lib/wired";
+/// Wired's own packages (linux-wired, wired-base) shipped in the ISO, a local xbps repository
+pub const WIRED_REPO: &str = "/usr/lib/wired/repo";
 
 #[derive(Clone, Debug)]
 pub struct Disk {

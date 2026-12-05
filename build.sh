@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Wired Linux — build a bootable live ISO (BIOS + UEFI)
 #
-#   kernel  : mainline Linux from Linus Torvalds' tree, compiled from source
-#             (x86_64_defconfig + kernel/wired.config; boot essentials built in,
-#             GPU and HID input as modules in /lib/modules)
+#   kernel  : Linux stable (Greg Kroah-Hartman's tree, the newest 7.3.y by default), compiled
+#             from source (x86_64_defconfig + kernel/wired.config; boot essentials built
+#             in, GPU and HID input as modules), packaged as linux-wired
+#   packages: linux-wired + wired-base (w, fetch, wired-kernel) -> out/repo/x86_64/,
+#             also shipped in the ISO for wired-install
 #   firmware: amdgpu blobs from linux-firmware, zstd-compressed, for the live system
 #   userland: BusyBox (static)
 #   init    : BusyBox init + overlay/etc/init.d/rcS
@@ -21,19 +23,41 @@
 #
 # Usage: ./build.sh          -> out/wired-linux-<version>.iso
 #        ./build.sh run      -> build, then boot it in QEMU
-#        KERNEL=7.4 ./build.sh   (any tag from github.com/torvalds/linux)
+#        KERNEL=7.4 ./build.sh      (a series: its newest stable release; or exact: 7.3.5)
+#        KERNEL_REV=2 ./build.sh    (linux-wired package revision: bump it when only the
+#                                    config changed, so systems pick up the rebuilt kernel)
 #        LINUX_FIRMWARE=20261110 ./build.sh   (a linux-firmware tag; default: latest)
+#        ./build.sh publish  -> copy the built packages to $REPO_DIR/x86_64 (~/wired/repo) and
+#                               run $PUBLISH_SCRIPT (~/wired/publish-repo.sh): sign + upload
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
 ROOT=$PWD
 . overlay/etc/os-release
 KERNEL=${KERNEL:-7.3}
+KERNEL_REV=${KERNEL_REV:-1}
+STABLE=https://github.com/gregkh/linux.git
 ISO="$ROOT/out/wired-linux-${VERSION_ID}.iso"
 WORK="$ROOT/work"
-KSRC="$ROOT/kernel-src/linux-$KERNEL"
+PKGS="$ROOT/out/repo/x86_64"
 
 log() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
+
+# --------------------------------------------------------------- publish ---
+# No build: hand the packages of the last build to the publish script (which re-indexes,
+# signs with your private key and uploads). The static xbps tools go first in PATH.
+if [ "${1:-}" = publish ]; then
+    REPO_DIR=${REPO_DIR:-$HOME/wired/repo}
+    PUBLISH_SCRIPT=${PUBLISH_SCRIPT:-$HOME/wired/publish-repo.sh}
+    ls "$PKGS"/*.xbps >/dev/null 2>&1 || { echo "no packages in $PKGS: run ./build.sh first"; exit 1; }
+    [ -f "$PUBLISH_SCRIPT" ] || { echo "publish script not found: $PUBLISH_SCRIPT"; exit 1; }
+    mkdir -p "$REPO_DIR/x86_64"
+    for f in "$PKGS"/*.xbps; do
+        log "${f##*/} -> $REPO_DIR/x86_64/"
+        cp "$f" "$REPO_DIR/x86_64/"
+    done
+    PATH="$ROOT/cache/xbps-static:$PATH" REPO_DIR="$REPO_DIR" exec sh "$PUBLISH_SCRIPT"
+fi
 
 for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd depmod; do
     command -v "$tool" >/dev/null || { echo "missing: $tool (see requirements at top of build.sh)"; exit 1; }
@@ -51,11 +75,27 @@ LINUX_FIRMWARE=${LINUX_FIRMWARE:-}
 CACHE="$ROOT/cache"
 
 # ---------------------------------------------------------------- kernel ---
-if [ ! -d "$KSRC" ]; then
-    log "Fetching Linux v$KERNEL from torvalds/linux"
+# KERNEL is a series (7.3 -> its newest stable release) or an exact version (7.3.5)
+case "$KERNEL" in
+    *.*.*) KVERSION=$KERNEL ;;
+    *)  KVERSION=$(git ls-remote --tags "$STABLE" "refs/tags/v$KERNEL.*" 2>/dev/null |
+            sed -n 's|.*refs/tags/v\([0-9][0-9.]*\)$|\1|p' | sort -V | tail -n 1 || true)
+        KVERSION=${KVERSION:-$KERNEL} ;;   # no point release yet (or offline): the .0
+esac
+SERIES=$(echo "$KVERSION" | cut -d. -f1,2)
+KSRC="$ROOT/kernel-src/linux-$SERIES"     # one tree per series: point releases build incrementally
+want=$KVERSION; case "$want" in *.*.*) ;; *) want=$want.0 ;; esac
+
+if [ ! -d "$KSRC/.git" ]; then
+    log "Fetching Linux v$KVERSION (stable tree)"
     mkdir -p "$ROOT/kernel-src"
-    git clone --depth 1 --branch "v$KERNEL" https://github.com/torvalds/linux.git "$KSRC"
+    git clone --depth 1 --branch "v$KVERSION" "$STABLE" "$KSRC"
+elif [ "$(make -C "$KSRC" -s kernelversion)" != "$want" ]; then
+    log "Updating the kernel source to v$KVERSION"
+    git -C "$KSRC" fetch --depth 1 "$STABLE" "refs/tags/v$KVERSION:refs/tags/v$KVERSION"
+    git -C "$KSRC" checkout -q "v$KVERSION"
 fi
+KERNEL=$KVERSION
 
 log "Configuring Linux v$KERNEL"
 make -C "$KSRC" -s x86_64_defconfig
@@ -65,7 +105,6 @@ make -C "$KSRC" -s olddefconfig
 log "Compiling Linux v$KERNEL (first build takes a while; later builds are incremental)"
 make -C "$KSRC" -j"$(nproc)" bzImage modules
 KVER=$(make -C "$KSRC" -s kernelrelease)
-
 
 # ----------------------------------------------------------------- tools ---
 # Everything the live system needs to install itself. All static binaries,
@@ -199,6 +238,36 @@ if [ ! -d "$CACHE/keymaps" ]; then
 fi
 
 rm -rf "$WORK"
+
+# -------------------------------------------------------------- packages ---
+# linux-wired: the kernel image (in its modules dir, like Arch) + modules; "preserve" keeps the
+# previous version's files on update, and its hooks run wired-kernel (packages/linux-wired/).
+# wired-base: Wired's own tools. Unsigned here; publishing re-indexes and signs them.
+XB="$CACHE/xbps-static"
+KPKG="linux-wired-$(make -C "$KSRC" -s kernelversion)_$KERNEL_REV"
+BPKG="wired-base-${VERSION_ID}_1"
+log "Packaging $KPKG and $BPKG"
+mkdir -p "$PKGS" "$WORK/pkg/linux" "$WORK/pkg/base"
+rm -f "$PKGS"/linux-wired-*.xbps "$PKGS"/wired-base-*.xbps "$PKGS"/*-repodata
+
+make -C "$KSRC" -s modules_install INSTALL_MOD_PATH="$WORK/pkg/linux/usr" INSTALL_MOD_STRIP=1 DEPMOD="$(command -v depmod)"
+rm -f "$WORK/pkg/linux/usr/lib/modules/$KVER/build" "$WORK/pkg/linux/usr/lib/modules/$KVER/source"
+install -m644 "$KSRC/arch/x86/boot/bzImage" "$WORK/pkg/linux/usr/lib/modules/$KVER/vmlinuz"
+install -m755 packages/linux-wired/INSTALL packages/linux-wired/REMOVE "$WORK/pkg/linux/"
+(cd "$PKGS" && "$XB/xbps-create" -q -A x86_64 -n "$KPKG" -p \
+    -s "Wired Linux kernel ($KVER): Linux stable with Wired's config" \
+    -D "wired-base>=${VERSION_ID}_1 dracut>=0 kmod>=0" \
+    -l GPL-2.0-only -H https://github.com/gregkh/linux "$WORK/pkg/linux")
+
+B="$WORK/pkg/base"
+install -Dm755 packages/wired-base/wired-kernel "$B/usr/bin/wired-kernel"
+install -Dm755 "$W_BIN"                         "$B/usr/local/bin/w"      # Void's procps-ng owns /usr/bin/w
+install -Dm755 overlay/usr/bin/fetch            "$B/usr/local/bin/fetch"
+install -Dm644 packages/wired-base/dracut.conf  "$B/usr/lib/dracut/dracut.conf.d/10-wired.conf"
+(cd "$PKGS" && "$XB/xbps-create" -q -A x86_64 -n "$BPKG" \
+    -s "Wired Linux base: w, fetch, wired-kernel" -D "dracut>=0" \
+    -l MIT -H https://repo.lainiwakura.cc "$B")
+"$XB/xbps-rindex" -a "$PKGS"/*.xbps >/dev/null
 mkdir -p "$WORK/rootfs" "$WORK/iso/boot/grub" "$ROOT/out"
 
 # ---------------------------------------------------------------- rootfs ---
@@ -267,7 +336,9 @@ fi
 # CA bundle for HTTPS mirrors: only the Mozilla set, never the build machine's local CAs
 mkdir -p "$R/etc/ssl/certs"
 cat /usr/share/ca-certificates/mozilla/*.crt > "$R/etc/ssl/certs/ca-certificates.crt"
-install -Dm644 "$KSRC/arch/x86/boot/bzImage" "$R/usr/lib/wired/vmlinuz"
+# Wired's packages for wired-install (a local, unsigned repository: kernel + tools)
+install -d "$R/usr/lib/wired/repo"
+cp "$PKGS"/*.xbps "$PKGS"/x86_64-repodata "$R/usr/lib/wired/repo/"
 # kernel modules (stripped) + depmod's index; the live system loads them with BusyBox
 # modprobe, wired-install copies them to the installed system for udev and dracut
 make -C "$KSRC" -s modules_install INSTALL_MOD_PATH="$R" INSTALL_MOD_STRIP=1 DEPMOD="$(command -v depmod)"
@@ -330,6 +401,7 @@ log "Creating ISO"
 grub-mkrescue -o "$ISO" "$WORK/iso" -- -volid WIRED_LINUX 2>/dev/null
 
 log "Done: $ISO ($(du -h "$ISO" | cut -f1), kernel $KVER)"
+log "Packages to publish: $PKGS ($KPKG, $BPKG)"
 
 if [ "${1:-}" = run ]; then
     exec qemu-system-x86_64 -m 1G -cdrom "$ISO" -nic user,model=e1000 \

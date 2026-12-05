@@ -21,8 +21,3 @@ pub fn amd_gpus() -> Vec<String> {
 pub fn amd_cpu() -> bool {
     fs::read_to_string("/proc/cpuinfo").map(|s| s.contains("AuthenticAMD")).unwrap_or(false)
 }
-
-/// Release of the running kernel (the live system's), e.g. "7.3.0-wired".
-pub fn kernel_release() -> Option<String> {
-    fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|s| s.trim().to_string())
-}
