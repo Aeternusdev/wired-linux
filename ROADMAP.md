@@ -1,0 +1,51 @@
+# Wired Linux roadmap
+
+The way to 1.0 is less about new features and more about Wired keeping itself alive:
+updating, recovering from a bad update, and being tested without anyone at the keyboard.
+
+## Done
+
+- [x] 0.4 — Void Linux (glibc) base installed by `wired-install`, `w` (pacman-style xbps)
+- [x] 0.5 — dual boot: install into free space or an existing partition, shared ESP, firmware boot entry
+- [x] 0.6 — amdgpu, desktop choice (GNOME, KDE Plasma, Xfce, Sway, labwc), signed Wired repository, `vm.sh`
+- [x] 0.7 — modular kernel + dracut initramfs, `linux-firmware-amd`, module autoload in the live system
+
+## 0.8 — updates and recovery
+
+Without these, Wired can't be called stable.
+
+- [ ] Kernel as a package (`linux-wired`) in the Wired repository, following the stable 7.x.y series
+- [ ] Kernel package hooks: build the initramfs, copy kernel + initramfs to the ESP, rewrite `limine.conf`
+- [ ] Keep the previous kernel as a Limine menu entry (rollback when an update breaks boot)
+- [ ] `wired-install`, `w`, `fetch` and artwork as packages, so 1.0 → 1.1 is a `w -Syu`, not a reinstall
+- [ ] Close the intermittent "mouse missing until replugged" bug (0.6) and any other boot races
+- [ ] Broad kernel config, close to Void's/Arch's (cheap now that drivers are modules)
+
+## 0.9 — hardware and a trustworthy installer
+
+- [ ] Wi-Fi drivers + firmware, also in the **live ISO** (install without a cable, e.g. `iwctl`)
+- [ ] Bluetooth, webcams (UVC), game controllers (xpad), USB serial
+- [ ] Intel (i915/xe) and NVIDIA (nouveau) GPUs
+- [ ] Laptops: suspend/hibernate, backlight, battery, touchpads
+- [ ] KVM, overlayfs and the netfilter bits Docker/Podman need
+- [ ] Save the full install log to `/var/log/wired-install.log`
+- [ ] Encrypted root (LUKS) — dracut already paves the way
+- [ ] Btrfs with snapshots as an option (with the previous-kernel entry, Wired gets hard to break for good)
+- [ ] zram or a swapfile instead of only a swap partition
+- [ ] Steam option in the installer (enables Void's multilib repository)
+- [ ] Unattended mode: `wired-install --config install.toml`
+
+## 0.9 — automated testing
+
+- [ ] Script / GitHub Actions: unattended install of the ISO in QEMU, BIOS and UEFI, every desktop,
+      reboot, check the system came up
+- [ ] Real hardware list: nyx (AMD), at least one laptop and one Intel or NVIDIA machine
+
+## 1.0 — release
+
+Polish only, nothing big and new.
+
+- [ ] ISO with checksum and signature, published on R2 / GitHub, with a changelog
+- [ ] Wired page (e.g. `lainiwakura.cc/wired`): install guide, `w`, known issues
+- [ ] Visual identity: Limine theme, wallpaper, default desktop theme
+- [ ] Support policy, e.g. "1.x gets fixes until 2.0"

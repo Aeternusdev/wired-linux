@@ -1,7 +1,7 @@
 //! wired-install — TUI installer for Wired Linux.
 
 mod efi;
-mod firmware;
+mod hw;
 mod install;
 mod system;
 

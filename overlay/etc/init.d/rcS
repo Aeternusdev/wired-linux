@@ -26,9 +26,16 @@ fi
 # Keyboard layout chosen in wired-install
 [ -f /etc/keymap.bmap ] && loadkmap < /etc/keymap.bmap 2>/dev/null
 
-# Hotplug: mdev creates /dev/* nodes as hardware shows up
+# Hotplug: mdev creates /dev/* nodes as hardware shows up (and loads drivers, see mdev.conf)
 echo /sbin/mdev > /proc/sys/kernel/hotplug
 mdev -s
+
+# Drivers built as modules (USB keyboards and mice, AMD GPUs...): every device names the
+# driver it wants in a "modalias", which modprobe resolves through modules.alias
+find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u |
+    while read -r alias; do modprobe -q "$alias" 2>/dev/null; done
+# keyboards and mice must work even if an alias didn't resolve
+for m in usbhid hid_generic psmouse; do modprobe -q "$m" 2>/dev/null; done
 
 # System log (read it with: logread)
 syslogd -C64

@@ -2,9 +2,9 @@
 # Wired Linux — build a bootable live ISO (BIOS + UEFI)
 #
 #   kernel  : mainline Linux from Linus Torvalds' tree, compiled from source
-#             (x86_64_defconfig + kernel/wired.config, everything built in)
-#   firmware: amdgpu blobs from linux-firmware, zstd-compressed, in the initramfs
-#             (amdgpu is built in, so it can't wait for the root fs)
+#             (x86_64_defconfig + kernel/wired.config; boot essentials built in,
+#             GPU and HID input as modules in /lib/modules)
+#   firmware: amdgpu blobs from linux-firmware, zstd-compressed, for the live system
 #   userland: BusyBox (static)
 #   init    : BusyBox init + overlay/etc/init.d/rcS
 #   boot    : GRUB via grub-mkrescue (hybrid ISO: works as CD or USB stick)
@@ -35,7 +35,7 @@ KSRC="$ROOT/kernel-src/linux-$KERNEL"
 
 log() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
 
-for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd; do
+for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd depmod; do
     command -v "$tool" >/dev/null || { echo "missing: $tool (see requirements at top of build.sh)"; exit 1; }
 done
 [ -d /usr/lib/grub/i386-pc ]     || { echo "missing: grub-pc-bin (BIOS boot)"; exit 1; }
@@ -63,7 +63,7 @@ make -C "$KSRC" -s x86_64_defconfig
 make -C "$KSRC" -s olddefconfig
 
 log "Compiling Linux v$KERNEL (first build takes a while; later builds are incremental)"
-make -C "$KSRC" -j"$(nproc)" bzImage
+make -C "$KSRC" -j"$(nproc)" bzImage modules
 KVER=$(make -C "$KSRC" -s kernelrelease)
 
 
@@ -268,6 +268,10 @@ fi
 mkdir -p "$R/etc/ssl/certs"
 cat /usr/share/ca-certificates/mozilla/*.crt > "$R/etc/ssl/certs/ca-certificates.crt"
 install -Dm644 "$KSRC/arch/x86/boot/bzImage" "$R/usr/lib/wired/vmlinuz"
+# kernel modules (stripped) + depmod's index; the live system loads them with BusyBox
+# modprobe, wired-install copies them to the installed system for udev and dracut
+make -C "$KSRC" -s modules_install INSTALL_MOD_PATH="$R" INSTALL_MOD_STRIP=1 DEPMOD="$(command -v depmod)"
+rm -f "$R/lib/modules/$KVER/build" "$R/lib/modules/$KVER/source"
 # GPU firmware: the built-in amdgpu driver reads it from here at boot (the initramfs
 # is unpacked before drivers probe); wired-install copies what the GPU used
 mkdir -p "$R/lib/firmware"

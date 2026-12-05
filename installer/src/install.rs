@@ -19,22 +19,21 @@ use gpt::mbr::ProtectiveMBR;
 use gpt::partition_types;
 
 use crate::efi;
-use crate::firmware;
+use crate::hw;
 use crate::system::{self as sys, Disk, FreeRegion, PartInfo, WIRED_LIB, ZONEINFO_DIR};
 
 const TARGET: &str = "/mnt";
 const MIB: u64 = 1024 * 1024;
 const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-/// Void packages we never want: Wired ships its own kernel (no initramfs) and
-/// the firmware packages are huge. Written to /etc/xbps.d so updates respect it too.
+/// Void packages we never want: Wired ships its own kernel, and most firmware packages
+/// are huge (linux-firmware-amd is installed on AMD hardware, see bootstrap()).
+/// Written to /etc/xbps.d so updates respect it too.
 const IGNORED_PKGS: &[&str] = &[
     "linux",
     "linux-base",
     "linux-headers",
-    "dracut",
     "linux-firmware",
-    "linux-firmware-amd",
     "linux-firmware-intel",
     "linux-firmware-nvidia",
     "linux-firmware-broadcom",
@@ -413,6 +412,7 @@ pub const STEPS: &[&str] = &[
     "Installing bootloader (Limine)",
     "Configuring system",
     "Creating users",
+    "Building initramfs (dracut)",
     "Finishing",
 ];
 
@@ -565,7 +565,8 @@ impl Installer<'_> {
         fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
         self.sh("mount", &["-t", "vfat", "-o", "umask=0077", &parts.esp, &format!("{TARGET}/boot")])?;
         let free = free_bytes(&format!("{TARGET}/boot"));
-        let need = 48 * MIB + firmware::select().map(|s| s.bytes).unwrap_or(0);
+        // kernel + Limine + a host-only initramfs (GPU drivers stay out of it)
+        let need = 96 * MIB;
         if free < need {
             return Err(format!(
                 "the EFI partition only has {} free; Wired needs ~{}",
@@ -581,12 +582,16 @@ impl Installer<'_> {
         self.install_desktop()?;
 
         self.step(6);
-        let fw_dir = if cfg.mode == Mode::Erase { "/boot" } else { "/boot/EFI/wired" };
-        let fw = self.gpu_firmware(fw_dir)?;
-        if cfg.mode == Mode::Erase {
-            self.bootloader(&disk, &parts, fw.as_deref())?;
+        // where the initramfs goes (path inside the new system) and how Limine finds it
+        let (initrd, initrd_esp) = if cfg.mode == Mode::Erase {
+            ("/boot/initramfs-wired.img", "/initramfs-wired.img")
         } else {
-            self.bootloader_shared(&parts, fw.as_deref())?;
+            ("/boot/EFI/wired/initramfs-wired.img", "/EFI/wired/initramfs-wired.img")
+        };
+        if cfg.mode == Mode::Erase {
+            self.bootloader(&disk, &parts, initrd_esp)?;
+        } else {
+            self.bootloader_shared(&parts, initrd_esp)?;
         }
 
         self.step(7);
@@ -604,6 +609,9 @@ impl Installer<'_> {
         } else {
             self.log("  xbps-reconfigure not found in the new system, skipping");
         }
+        self.kernel_modules_and_initramfs(initrd)?;
+
+        self.step(10);
         self.umount_pseudo();
         self.sh("sync", &[])?;
         self.sh("umount", &[&format!("{TARGET}/boot")])?;
@@ -809,14 +817,16 @@ impl Installer<'_> {
     }
 
     /// Shared ESP: everything of Wired's lives in EFI/wired; the firmware gets a boot entry.
-    fn bootloader_shared(&self, parts: &Parts, fw: Option<&str>) -> R {
+    fn bootloader_shared(&self, parts: &Parts, initrd: &str) -> R {
         let cfg = self.cfg;
         let esp = parts.esp_part.as_ref().ok_or("no EFI partition")?;
         let dir = format!("{TARGET}/boot/EFI/wired");
+        // left over by Wired 0.6 (firmware for the then built-in amdgpu); the initramfs replaces it
+        let _ = fs::remove_file(format!("{dir}/wired-fw.cpio"));
         self.copy(&format!("{WIRED_LIB}/vmlinuz"), &format!("{dir}/vmlinuz-wired"), 0o644)?;
         self.copy(&format!("{WIRED_LIB}/limine/BOOTX64.EFI"), &format!("{dir}/BOOTX64.EFI"), 0o644)?;
 
-        let mut conf = limine_conf(5, "/EFI/wired/vmlinuz-wired", fw, &parts.root_partuuid, &cfg.kernel_params);
+        let mut conf = limine_conf(5, "/EFI/wired/vmlinuz-wired", initrd, &parts.root_partuuid, &cfg.kernel_params);
         for (label, path) in self.other_systems() {
             self.log(format!("  found {label}: {path}"));
             conf += &format!("\n/{label}\n    protocol: efi\n    path: boot():{path}\n");
@@ -888,7 +898,7 @@ impl Installer<'_> {
         let cfg = self.cfg;
         let mirror = cfg.mirror.trim_end_matches('/');
         self.write("/etc/xbps.d/00-repository-main.conf", &format!("repository={mirror}\n"))?;
-        let mut ignore = String::from("# Wired Linux ships its own kernel (no initramfs) — keep Void's out.\n");
+        let mut ignore = String::from("# Wired Linux ships its own kernel — keep Void's kernel and most firmware out.\n");
         for p in IGNORED_PKGS {
             ignore += &format!("ignorepkg={p}\n");
         }
@@ -932,6 +942,12 @@ impl Installer<'_> {
         pkgs.push("linux-firmware-network".into());
         // crisper console font (same 8x16 cell size as the default)
         pkgs.push("terminus-font".into());
+        // initramfs generator (Wired's kernel loads its GPU/input drivers as modules)
+        pkgs.push("dracut".into());
+        // AMD GPU firmware + AMD CPU microcode
+        if !hw::amd_gpus().is_empty() || hw::amd_cpu() {
+            pkgs.push("linux-firmware-amd".into());
+        }
         pkgs.extend(cfg.extra_packages());
         self.xbps_install(&pkgs)
     }
@@ -965,29 +981,36 @@ impl Installer<'_> {
         self.xbps_install(&pkgs)
     }
 
-    /// Firmware cpio for built-in GPU drivers, written into `dir` on the ESP.
-    /// Returns its path for limine.conf (relative to the ESP root).
-    fn gpu_firmware(&self, dir: &str) -> R<Option<String>> {
-        let Some(sel) = firmware::select() else {
-            self.log("  no AMD GPU found: no firmware image needed");
-            return Ok(None);
-        };
-        self.log(format!("  {}", sel.why));
-        for f in sel.files.iter().take(12) {
-            self.log(format!("    {f}"));
+    /// Wired's kernel modules into /usr/lib/modules, then a host-only initramfs with dracut.
+    /// The initramfs is Void's standard boot path: its udev loads the storage/input drivers,
+    /// mounts root= and hands over to runit, whose udev then loads the rest (GPU included).
+    fn kernel_modules_and_initramfs(&self, initrd: &str) -> R {
+        let kver = hw::kernel_release().ok_or("can't read the kernel release")?;
+        let src = format!("/lib/modules/{kver}");
+        if !Path::new(&src).is_dir() {
+            return Err(format!("{src} is missing from the live system (the ISO was built without modules)"));
         }
-        if sel.files.len() > 12 {
-            self.log(format!("    ... and {} more", sel.files.len() - 12));
-        }
-        let full = format!("{TARGET}{dir}/wired-fw.cpio");
-        fs::create_dir_all(format!("{TARGET}{dir}")).map_err(|e| e.to_string())?;
-        self.log(format!("  write {dir}/wired-fw.cpio ({} files, {})", sel.files.len(), sys::human(sel.bytes)));
-        firmware::write_cpio(&sel, Path::new(&full))?;
-        let esp_rel = dir.strip_prefix("/boot").unwrap_or(dir);
-        Ok(Some(format!("{esp_rel}/wired-fw.cpio")))
+        fs::create_dir_all(format!("{TARGET}/usr/lib/modules")).map_err(|e| e.to_string())?;
+        let _ = self.sh("rm", &["-rf", &format!("{TARGET}/usr/lib/modules/{kver}")]);
+        self.sh("cp", &["-a", &src, &format!("{TARGET}/usr/lib/modules/")])?;
+        self.chroot(&["depmod", "-a", &kver])?;
+
+        // settings for this and every later dracut run (e.g. a kernel update from the Wired repo)
+        self.write(
+            "/etc/dracut.conf.d/10-wired.conf",
+            "# Wired Linux: small host-only initramfs, written by wired-install.\n\
+             # GPU drivers stay out: udev loads them from the root fs (firmware in /usr/lib/firmware).\n\
+             hostonly=\"yes\"\n\
+             hostonly_cmdline=\"no\"\n\
+             omit_drivers+=\" amdgpu \"\n",
+        )?;
+        self.chroot(&["dracut", "--force", "--kver", &kver, initrd])?;
+        let size = fs::metadata(format!("{TARGET}{initrd}")).map(|m| m.len()).unwrap_or(0);
+        self.log(format!("  {initrd}: {}", sys::human(size)));
+        Ok(())
     }
 
-    fn bootloader(&self, disk: &Disk, parts: &Parts, fw: Option<&str>) -> R {
+    fn bootloader(&self, disk: &Disk, parts: &Parts, initrd: &str) -> R {
         let cfg = self.cfg;
         let boot = format!("{TARGET}/boot");
         self.copy(&format!("{WIRED_LIB}/vmlinuz"), &format!("{boot}/vmlinuz-wired"), 0o644)?;
@@ -1001,7 +1024,7 @@ impl Installer<'_> {
                 0o644,
             )?;
         }
-        let conf = limine_conf(3, "/vmlinuz-wired", fw, &parts.root_partuuid, &cfg.kernel_params);
+        let conf = limine_conf(3, "/vmlinuz-wired", initrd, &parts.root_partuuid, &cfg.kernel_params);
         self.write("/boot/limine/limine.conf", &conf)?;
         if let (true, Some(idx)) = (cfg.boot.bios(), parts.bios_index) {
             self.sh("sync", &[])?;
@@ -1303,7 +1326,7 @@ impl Installer<'_> {
     }
 
     fn mount_pseudo(&self) -> R {
-        for (fs_type, dir) in [("proc", "proc"), ("sysfs", "sys"), ("devtmpfs", "dev")] {
+        for (fs_type, dir) in [("proc", "proc"), ("sysfs", "sys"), ("devtmpfs", "dev"), ("tmpfs", "run")] {
             let target = format!("{TARGET}/{dir}");
             fs::create_dir_all(&target).ok();
             self.sh("mount", &["-t", fs_type, fs_type, &target])?;
@@ -1312,7 +1335,7 @@ impl Installer<'_> {
     }
 
     fn umount_pseudo(&self) {
-        for dir in ["dev", "sys", "proc"] {
+        for dir in ["run", "dev", "sys", "proc"] {
             let _ = Command::new("umount").arg(format!("{TARGET}/{dir}")).stderr(Stdio::null()).status();
         }
     }
@@ -1357,10 +1380,10 @@ struct Parts {
 
 /// limine.conf for Wired: normal, verbose and safe-graphics entries.
 /// "ro": runit's core services fsck the root fs, then remount it rw via fstab.
-fn limine_conf(timeout: u32, kernel: &str, fw: Option<&str>, root_partuuid: &str, params: &str) -> String {
+fn limine_conf(timeout: u32, kernel: &str, initrd: &str, root_partuuid: &str, params: &str) -> String {
     let root = format!("root=PARTUUID={root_partuuid} ro rootwait");
     let params = params.trim();
-    let module = fw.map(|f| format!("    module_path: boot():{f}\n")).unwrap_or_default();
+    let module = format!("    module_path: boot():{initrd}\n");
     let mut conf = format!(
         "# Limine config — see https://github.com/limine-bootloader/limine/blob/trunk/CONFIG.md\n\
          timeout: {timeout}\n\
@@ -1377,10 +1400,6 @@ fn limine_conf(timeout: u32, kernel: &str, fw: Option<&str>, root_partuuid: &str
             "\n/{title}\n    protocol: linux\n    path: boot():{kernel}\n{module}    cmdline: {}\n",
             cmdline.trim()
         );
-    }
-    if fw.is_some() {
-        conf += "\n# wired-fw.cpio: GPU firmware for the built-in amdgpu driver (no /init inside,\n\
-                 # so the kernel still mounts root= itself). Made by wired-install.\n";
     }
     conf
 }
