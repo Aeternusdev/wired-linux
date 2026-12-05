@@ -232,6 +232,27 @@ doesn't need xbps. When only the kernel config changed, bump that kernel version
 `kernel/revisions` (e.g. `7.3.7=2`), so installed systems see an update; for a `wired-base` fix
 without a new Wired version, bump `packages/wired-base/revisions` (e.g. `0.9.1=2`).
 
+### Releasing an ISO
+
+`./build.sh release` publishes the ISO of the last build for download: it goes to
+`r2:wired-repo/iso/<version>/` (served at `https://repo.lainiwakura.cc/iso/<version>/`) with a
+`SHA256SUMS` signed by the repository's private key, the version's notes from `CHANGELOG.md`, and
+`iso/latest.json` (version, URL, size, checksum: what the Wired page reads). Then it tags the
+commit `v<version>`. A release is a commit, so it refuses a dirty tree, an ISO built before the
+last commit, a version already tagged, and a version with no `## <version>` section in
+`CHANGELOG.md`. `RELEASE_REMOTE`, `RELEASE_URL` and `PRIVKEY` override the defaults.
+
+The steps for a new version: bump `VERSION_ID` in `overlay/etc/os-release`, write its section in
+`CHANGELOG.md`, commit, `./build.sh`, `test/run.sh`, `./build.sh publish`, `./build.sh release`.
+
+Anyone can check a download:
+
+```sh
+curl -O https://repo.lainiwakura.cc/iso/0.9.1/SHA256SUMS -O https://repo.lainiwakura.cc/iso/0.9.1/SHA256SUMS.sig \
+     -O https://repo.lainiwakura.cc/iso/wired.pub.pem
+openssl dgst -sha256 -verify wired.pub.pem -signature SHA256SUMS.sig SHA256SUMS && sha256sum -c SHA256SUMS
+```
+
 ## Unattended install and automated tests
 
 `wired-install --config FILE` installs without the interface, printing its log to stdout (exit
@@ -367,6 +388,7 @@ Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` 
 |---|---|
 | `build.sh` | compiles the kernel, modules and tools, builds the rootfs, packs the live initramfs, makes the ISO |
 | `kernel/wired.config` | kernel options on top of `x86_64_defconfig` (boot essentials built in, the rest as modules) |
+| `CHANGELOG.md` | release notes per version (`./build.sh release` publishes them with the ISO) |
 | `kernel/revisions` | `linux-wired` package revision per kernel version (bump on config-only changes) |
 | `installer/` | `wired-install` source (Rust) |
 | `repo/` | Wired's package repository: URL + public signing key |

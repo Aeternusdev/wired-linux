@@ -60,7 +60,7 @@ Without these, Wired can't be called stable.
 
 Polish only, nothing big and new.
 
-- [ ] ISO with checksum and signature, published on R2 / GitHub, with a changelog
+- [x] ISO with checksum and signature, published on R2 with a changelog (`./build.sh release`)
 - [ ] Wired page (e.g. `lainiwakura.cc/wired`): install guide, `w`, known issues
 - [ ] Visual identity: Limine theme, wallpaper, default desktop theme
 - [ ] Support policy, e.g. "1.x gets fixes until 2.0"

@@ -32,6 +32,8 @@
 #        VOID_MIRROR=https://repo-de.voidlinux.org/current ./build.sh   (for the live system's Void programs)
 #        ./build.sh publish  -> copy the built packages to $REPO_DIR/x86_64 (~/wired/repo) and
 #                               run $PUBLISH_SCRIPT (~/wired/publish-repo.sh): sign + upload
+#        ./build.sh release  -> the built ISO for download: signed SHA256SUMS, notes from
+#                               CHANGELOG.md, latest.json -> r2:wired-repo/iso/<version>/, git tag
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
@@ -69,6 +71,76 @@ if [ "${1:-}" = publish ]; then
         cp "$f" "$REPO_DIR/x86_64/"
     done
     PATH="$ROOT/cache/xbps-static:$PATH" REPO_DIR="$REPO_DIR" exec sh "$PUBLISH_SCRIPT"
+fi
+
+# --------------------------------------------------------------- release ---
+# Publish the ISO of the last build for download (the Wired page): the ISO, SHA256SUMS signed
+# with the repository's private key, the release notes from CHANGELOG.md and latest.json (what
+# the page reads) go to $RELEASE_REMOTE/<version>/, served at $RELEASE_URL; then a git tag.
+# A release is a commit: the tree must be clean and the ISO built after the last commit.
+if [ "${1:-}" = release ]; then
+    RELEASE_REMOTE=${RELEASE_REMOTE:-r2:wired-repo/iso}
+    RELEASE_URL=${RELEASE_URL:-https://repo.lainiwakura.cc/iso}
+    PRIVKEY=${PRIVKEY:-$HOME/wired/keys/privkey.pem}
+    REL="$ROOT/out/release/$VERSION_ID"
+    name=${ISO##*/}
+    fail() { echo "release: $*" >&2; exit 1; }
+    for tool in rclone openssl sha256sum git; do
+        command -v "$tool" >/dev/null || fail "missing: $tool"
+    done
+    [ -f "$ISO" ] || fail "no out/$name: run ./build.sh first"
+    [ -f "$PRIVKEY" ] || fail "no private key at $PRIVKEY (PRIVKEY=...)"
+    [ -z "$(git status --porcelain)" ] || fail "uncommitted changes: commit them first (a release is a commit)"
+    if git rev-parse -q --verify "refs/tags/v$VERSION_ID" >/dev/null; then
+        fail "v$VERSION_ID is already released: bump VERSION_ID in overlay/etc/os-release"
+    fi
+    [ "$(stat -c %Y "$ISO")" -ge "$(git log -1 --format=%ct)" ] ||
+        fail "out/$name is older than the last commit: run ./build.sh again"
+    notes=$(awk -v v="$VERSION_ID" 'index($0, "## " v) == 1 { f = 1; next } f && /^## / { exit } f' CHANGELOG.md)
+    [ -n "$(printf '%s' "$notes" | tr -d '[:space:]')" ] ||
+        fail "CHANGELOG.md has no '## $VERSION_ID' section: write the release notes first"
+
+    log "Preparing Wired Linux $VERSION_ID in out/release/$VERSION_ID"
+    rm -rf "$REL"
+    mkdir -p "$REL"
+    cp "$ISO" "$REL/$name"
+    (cd "$REL" && sha256sum "$name" > SHA256SUMS)
+    # the repository's key: its public half is in repo/ and on the download server
+    openssl dgst -sha256 -sign "$PRIVKEY" -out "$REL/SHA256SUMS.sig" "$REL/SHA256SUMS"
+    openssl dgst -sha256 -verify repo/wired-repo.pub.pem -signature "$REL/SHA256SUMS.sig" "$REL/SHA256SUMS" \
+        >/dev/null || fail "the signature doesn't verify with repo/wired-repo.pub.pem (another key?)"
+    printf '# Wired Linux %s\n%s\n' "$VERSION_ID" "$notes" > "$REL/CHANGELOG.md"
+    kernel=$(ls "$PKGS"/linux-wired-*.xbps 2>/dev/null | sed -n 's|.*/linux-wired-\(.*\)\.x86_64\.xbps$|\1|p' | head -n 1)
+    sha=$(cut -d' ' -f1 "$REL/SHA256SUMS")
+    cat > "$REL/latest.json" <<EOJ
+{
+  "version": "$VERSION_ID",
+  "date": "$(date -u +%F)",
+  "commit": "$(git rev-parse --short HEAD)",
+  "kernel": "${kernel%_*}",
+  "iso": "$RELEASE_URL/$VERSION_ID/$name",
+  "size": $(stat -c %s "$ISO"),
+  "sha256": "$sha",
+  "sums": "$RELEASE_URL/$VERSION_ID/SHA256SUMS",
+  "signature": "$RELEASE_URL/$VERSION_ID/SHA256SUMS.sig",
+  "key": "$RELEASE_URL/wired.pub.pem",
+  "changelog": "$RELEASE_URL/$VERSION_ID/CHANGELOG.md"
+}
+EOJ
+    log "Uploading to $RELEASE_REMOTE/$VERSION_ID"
+    rclone copy "$REL" "$RELEASE_REMOTE/$VERSION_ID" --progress --checksum
+    rclone copyto repo/wired-repo.pub.pem "$RELEASE_REMOTE/wired.pub.pem" --checksum
+    # last: the page only points at the new version once everything is there
+    rclone copyto "$REL/latest.json" "$RELEASE_REMOTE/latest.json" --checksum
+    git tag -a "v$VERSION_ID" -m "Wired Linux $VERSION_ID" -m "$notes"
+    log "Released: $RELEASE_URL/$VERSION_ID/$name (sha256 $sha)"
+    log "Tagged v$VERSION_ID (git push --tags if this tree has a remote)"
+    cat <<EOV
+Anyone can check a download with:
+  curl -O $RELEASE_URL/$VERSION_ID/SHA256SUMS -O $RELEASE_URL/$VERSION_ID/SHA256SUMS.sig -O $RELEASE_URL/wired.pub.pem
+  openssl dgst -sha256 -verify wired.pub.pem -signature SHA256SUMS.sig SHA256SUMS && sha256sum -c SHA256SUMS
+EOV
+    exit 0
 fi
 
 for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd depmod modinfo readelf realpath; do

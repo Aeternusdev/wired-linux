@@ -1,0 +1,67 @@
+# Changelog
+
+Release notes for every Wired Linux version, newest first. `./build.sh release` publishes the
+section of the version being released next to its ISO, so write it before releasing.
+
+## 0.9.1
+
+- **Wi-Fi in the live system**: the drivers, the firmware they ask for (Intel, Qualcomm/Atheros,
+  MediaTek, Realtek, Broadcom) and the `wifi` command (`wifi connect "NAME"`). Saved networks
+  are carried over to the installed system.
+- **Btrfs** as an installer option, with subvolumes `@`, `@home` and `@snapshots`, zstd
+  compression and `wired-snapshot`: a snapshot of `/` before every `w -Syu` that has updates,
+  and `wired-snapshot rollback` to boot an earlier one.
+- **Encrypted root** (LUKS2): the passphrase is asked at boot.
+- **Swap**: zram by default (compressed, in RAM), or a swap file, a partition, or none.
+- **Steam** as an installer option (Void's nonfree and multilib repositories, 32-bit Mesa).
+- **Manual install** from the live shell, Arch/Gentoo-style: `wired-strap`, `wired-fstab`,
+  `wired-chroot`, `wired-boot`, plus `cfdisk`, `fdisk`, `sfdisk`, `lsblk`, `blkid`. Guide:
+  `docs/manual-install.md`.
+- `wifi`, `wired-snapshot` and the new services (`wired-zram`, `wired-wifi`) come with
+  `wired-base`, so existing systems get them with `w -Syu`.
+- Kernel 7.3.7 (`linux-wired 7.3.7_4`): zram with zstd/lz4, what cryptsetup needs, AES-NI.
+- The ISO is about 215 MB (the Wi-Fi firmware).
+
+## 0.9.0
+
+- `wired-install` logs every install (`/var/log/wired-install.log` in the installed system).
+- Unattended install: `wired-install --config FILE`.
+- Automated tests: `test/run.sh` installs the ISO in QEMU by itself and checks the first boot.
+- Fixed: on Sway and labwc, elogind could end up running outside runit, restarting forever.
+  Systems installed earlier get the fix with `w -Syu`.
+
+## 0.8.2
+
+- `wired-kernel` checks for dracut before touching anything, and moves 0.6 installs over to
+  the kernel package on its own (the old kernel stays in the boot menu).
+
+## 0.8.1
+
+- Wired's own files (`w`, `fetch`, `wired-kernel`, the version, the xbps settings, the
+  repository key) are a package, `wired-base`: updates arrive with `w -Syu`.
+- A broad kernel config: Wi-Fi, Bluetooth, Intel and NVIDIA (nouveau) GPUs, laptops, KVM,
+  containers.
+
+## 0.8.0
+
+- The kernel is a package, `linux-wired`, updated with `w -Syu` from the Wired repository.
+- `wired-kernel` builds the initramfs and the boot menu; the previous kernel stays in the menu,
+  to go back to when an update breaks booting.
+
+## 0.7
+
+- Modular kernel with a dracut initramfs, firmware from `linux-firmware-amd`, drivers loaded
+  automatically in the live system.
+
+## 0.6
+
+- AMD GPUs (amdgpu), a desktop choice in the installer (GNOME, KDE Plasma, Xfce, Sway, labwc),
+  the signed Wired repository.
+
+## 0.5
+
+- Dual boot: install into free space or onto an existing partition, sharing the EFI partition.
+
+## 0.4
+
+- A Void Linux (glibc) base, installed by `wired-install`; `w`, pacman-style package management.
