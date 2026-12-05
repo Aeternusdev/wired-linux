@@ -127,11 +127,12 @@ if [ "${1:-}" = release ]; then
   "changelog": "$RELEASE_URL/$VERSION_ID/CHANGELOG.md"
 }
 EOJ
+    # --s3-no-check-bucket: the bucket exists, and R2 keys usually can't create buckets
     log "Uploading to $RELEASE_REMOTE/$VERSION_ID"
-    rclone copy "$REL" "$RELEASE_REMOTE/$VERSION_ID" --progress --checksum
-    rclone copyto repo/wired-repo.pub.pem "$RELEASE_REMOTE/wired.pub.pem" --checksum
+    rclone copy "$REL" "$RELEASE_REMOTE/$VERSION_ID" --progress --checksum --s3-no-check-bucket
+    rclone copyto repo/wired-repo.pub.pem "$RELEASE_REMOTE/wired.pub.pem" --checksum --s3-no-check-bucket
     # last: the page only points at the new version once everything is there
-    rclone copyto "$REL/latest.json" "$RELEASE_REMOTE/latest.json" --checksum
+    rclone copyto "$REL/latest.json" "$RELEASE_REMOTE/latest.json" --checksum --s3-no-check-bucket
     git tag -a "v$VERSION_ID" -m "Wired Linux $VERSION_ID" -m "$notes"
     log "Released: $RELEASE_URL/$VERSION_ID/$name (sha256 $sha)"
     log "Tagged v$VERSION_ID (git push --tags if this tree has a remote)"
