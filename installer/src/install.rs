@@ -26,17 +26,10 @@ const TARGET: &str = "/mnt";
 const MIB: u64 = 1024 * 1024;
 const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-/// Void packages we never want: Wired ships its own kernel, and the firmware meta-packages
-/// would pull every blob (the ones this machine needs are installed by hw::firmware_packages).
-/// Written to /etc/xbps.d so updates respect it too.
-const IGNORED_PKGS: &[&str] = &[
-    "linux",
-    "linux-base",
-    "linux-headers",
-    "linux-firmware",
-    "linux-firmware-qualcomm",
-    "wifi-firmware",
-];
+/// Void packages we never want (Void's kernel, the firmware meta-packages). The same file
+/// ships in wired-base, which takes it over in /usr/share/xbps.d once installed, so updates
+/// to the list reach installed systems; it has to be in place before the first xbps run.
+const IGNORE_CONF: &str = include_str!("../../packages/wired-base/10-wired-ignore.conf");
 
 pub const MIRRORS: &[(&str, &str)] = &[
     ("https://repo-fastly.voidlinux.org/current", "Tier 1 · Fastly CDN"),
@@ -894,13 +887,10 @@ impl Installer<'_> {
         let cfg = self.cfg;
         let mirror = cfg.mirror.trim_end_matches('/');
         self.write("/etc/xbps.d/00-repository-main.conf", &format!("repository={mirror}\n"))?;
-        let mut ignore = String::from("# Wired Linux ships its own kernel — keep Void's kernel and most firmware out.\n");
-        for p in IGNORED_PKGS {
-            ignore += &format!("ignorepkg={p}\n");
-        }
-        self.write("/etc/xbps.d/10-wired-ignore.conf", &ignore)?;
+        self.write("/usr/share/xbps.d/10-wired-ignore.conf", IGNORE_CONF)?;
         // Wired's own repository, if this ISO was built with its key (repo/ in the source tree).
-        // Listed after Void's, so it adds packages but never shadows Void's own.
+        // Listed after Void's, so it adds packages but never shadows Void's own. wired-base
+        // ships the same file and takes it over.
         let wired_repo = fs::read_to_string("/etc/wired-repo.conf")
             .ok()
             .and_then(|s| s.lines().find_map(|l| l.strip_prefix("URL=").map(|u| u.trim().trim_matches('"').to_string())))
@@ -909,15 +899,11 @@ impl Installer<'_> {
             Some(url) => {
                 self.log(format!("  Wired repository: {url}"));
                 self.write(
-                    "/etc/xbps.d/20-wired-repo.conf",
+                    "/usr/share/xbps.d/20-wired-repo.conf",
                     &format!("# The Wired Linux repository (signed; key in /var/db/xbps/keys)\nrepository={url}\n"),
                 )?;
             }
-            None => self.write(
-                "/etc/xbps.d/20-wired-repo.conf",
-                "# The Wired Linux repository — this ISO was built without it.\n\
-                 # repository=https://repo.example/wired\n",
-            )?,
+            None => self.log("  this ISO was built without the Wired repository"),
         }
 
         // Trusted signing keys: Void's official ones ship with the live ISO. xbps never
@@ -1113,26 +1099,15 @@ impl Installer<'_> {
             fs::set_permissions(format!("{TARGET}/etc/sudoers.d/wheel"), fs::Permissions::from_mode(0o440)).ok();
         }
 
-        // Wired's own bits on top of Void
-        // w, fetch and wired-kernel come with the wired-base package (installed with the kernel)
-        let version = fs::read_to_string("/etc/os-release")
-            .ok()
-            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION_ID=").map(|v| v.trim_matches('"').to_string())))
-            .unwrap_or_else(|| "unknown".into());
+        // Wired's own bits on top of Void: w, fetch, wired-kernel, the login fetch and the Wired
+        // version (/usr/lib/wired-release) come with wired-base and follow its updates; only
+        // what belongs to this machine is written here
         self.write(
             "/etc/wired-release",
             &format!(
-                "NAME=\"Wired Linux\"\nVERSION_ID={version}\nBASE=\"Void Linux (glibc)\"\nDESKTOP=\"{}\"\n",
+                "# This machine's Wired settings (the version is in /usr/lib/wired-release)\nDESKTOP=\"{}\"\n",
                 if cfg.desktop.graphical() { cfg.desktop.label() } else { "" }
             ),
-        )?;
-        self.write(
-            "/etc/profile.d/wired.sh",
-            "# Wired Linux: system info once per login, only on a real terminal\n\
-             if [ -t 1 ] && [ -z \"$WIRED_WELCOMED\" ] && [ -x /usr/local/bin/fetch ]; then\n\
-             \x20   export WIRED_WELCOMED=1\n\
-             \x20   /usr/local/bin/fetch\n\
-             fi\n",
         )?;
         Ok(())
     }

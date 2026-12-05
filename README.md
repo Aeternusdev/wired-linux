@@ -18,7 +18,7 @@ sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
                  cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates zstd
 # plus Rust: https://rustup.rs
 
-./build.sh            # -> out/wired-linux-0.8.0.iso
+./build.sh            # -> out/wired-linux-0.8.1.iso
 ./build.sh run        # build + boot in QEMU (KVM=1 ./build.sh run for speed)
 KERNEL=7.4 ./build.sh # a series (its newest stable release, 7.3 by default) or exact: KERNEL=7.3.5
 LINUX_FIRMWARE=20261110 ./build.sh   # pin a linux-firmware tag (default: latest)
@@ -35,7 +35,7 @@ only redo what changed. The installer needs internet access (it downloads Void p
 truncate -s 8G disk.img
 # UEFI (needs the ovmf package); drop -bios ... for BIOS
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd \
-    -cdrom out/wired-linux-0.8.0.iso -drive file=disk.img,format=raw
+    -cdrom out/wired-linux-0.8.1.iso -drive file=disk.img,format=raw
 # in the live shell:  wired-install
 # then boot the installed system without the ISO:
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
@@ -49,7 +49,7 @@ follows your host pointer (the default PS/2 mouse only moves after Ctrl+Alt+G gr
 ## Flash to a USB stick
 
 ```sh
-sudo dd if=out/wired-linux-0.8.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=out/wired-linux-0.8.1.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 (or just drop the .iso on a Ventoy stick)
 
@@ -114,7 +114,8 @@ What it does (erase mode):
    firmware this machine needs: `linux-firmware-network` always (wired NICs, Wi-Fi, Bluetooth),
    `-amd`, `-intel`, `-nvidia`, `-broadcom` when such a GPU/CPU/Wi-Fi card is there. Void's own
    kernel and the firmware meta-packages are blocked with `ignorepkg` in
-   `/etc/xbps.d/10-wired-ignore.conf`
+   `/usr/share/xbps.d/10-wired-ignore.conf` (written before the first xbps run, then owned by
+   `wired-base`)
 3. The desktop's packages, in their own `xbps-install` run
 4. **Limine** (UEFI fallback path `EFI/BOOT/BOOTX64.EFI` + BIOS stages) booting `vmlinuz-wired`
    with `initramfs-wired.img`
@@ -124,7 +125,18 @@ What it does (erase mode):
 6. Users (SHA-512 passwords), then `xbps-reconfigure -fa` inside the new system
 7. The `linux-wired` and `wired-base` packages from the ISO's local repository, `/etc/wired-boot.conf`,
    then `wired-kernel`: kernel + host-only initramfs (dracut) on the ESP and `limine.conf`
-8. Wired bits: `/etc/wired-release`, the login `fetch`
+8. `/etc/wired-release`: this machine's desktop (the Wired version itself comes from `wired-base`)
+
+### What wired-base owns
+
+Everything Wired adds on top of Void that should follow updates is in the `wired-base` package,
+so `w -Syu` brings it to installed systems: `w`, `fetch` and the login `fetch`
+(`/etc/profile.d/wired.sh`), `wired-kernel` and dracut's settings, the Wired version
+(`/usr/lib/wired-release`), the `ignorepkg` list and the Wired repository with its signing key
+(`/usr/share/xbps.d/`, `/var/db/xbps/keys/`). To change one of the xbps files, copy it to
+`/etc/xbps.d/` under the same name: that copy wins. (Installs from before 0.8.1 had generated
+copies there; `wired-base` removes them so its own take effect.) The installer itself only lives
+on the ISO.
 
 Limine's menu also has a *safe graphics (nomodeset)* entry, which falls back to the firmware
 framebuffer if the GPU driver ever misbehaves.
@@ -171,8 +183,8 @@ back from `limine.conf`, keeps their old kernel as the previous one, and takes o
 to `~/wired/repo/x86_64/` and runs `~/wired/publish-repo.sh`, which indexes, signs (with the
 private key, kept out of this tree) and uploads them to R2; `REPO_DIR` and `PUBLISH_SCRIPT`
 override those paths. The static `xbps-rindex` from the build goes first in `PATH`, so the host
-doesn't need xbps. Bump `KERNEL_REV` when only the kernel config changed, so installed systems
-see an update.
+doesn't need xbps. When only the kernel config changed, bump that kernel version's revision in
+`kernel/revisions` (e.g. `7.3.7=2`), so installed systems see an update.
 
 ## w (package manager)
 
@@ -206,8 +218,9 @@ openssl rsa -in /path/to/your-private-key.pem -pubout -out repo/wired-repo.pub.p
 ```
 
 With both files present, `build.sh` puts the key in the ISO's `/var/db/xbps/keys/` in xbps' own
-format (named after its fingerprint, so xbps never asks "import this key?") and `wired-install`
-enables the repository in `/etc/xbps.d/20-wired-repo.conf`. It's listed after Void's mirror, so it
+format (named after its fingerprint, so xbps never asks "import this key?"), and `wired-base` ships
+the key and `/usr/share/xbps.d/20-wired-repo.conf`, so installed systems keep up if either
+changes. It's listed after Void's mirror, so it
 adds packages without shadowing Void's. An empty or unreachable repository only prints a warning.
 Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` keeps every other
 `.pem` (your private key) out of git.
@@ -218,10 +231,11 @@ Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` 
 |---|---|
 | `build.sh` | compiles the kernel, modules and tools, builds the rootfs, packs the live initramfs, makes the ISO |
 | `kernel/wired.config` | kernel options on top of `x86_64_defconfig` (boot essentials built in, the rest as modules) |
+| `kernel/revisions` | `linux-wired` package revision per kernel version (bump on config-only changes) |
 | `installer/` | `wired-install` source (Rust) |
 | `repo/` | Wired's package repository: URL + public signing key |
 | `packages/linux-wired/` | the kernel package's hooks (run `wired-kernel` after install/removal) |
-| `packages/wired-base/` | `wired-kernel` and dracut's settings, packaged with `w` and `fetch` |
+| `packages/wired-base/` | `wired-kernel`, dracut and xbps settings, login fetch; packaged with `w` and `fetch` |
 | `vm.sh` | test VM: `./vm.sh new` (fresh disk + ISO), `./vm.sh` (boot the install) |
 | `w/` | `w`, the pacman-style package manager front-end for xbps (Rust) |
 | `overlay/` | copied as-is on top of the root filesystem — edit this to customize |

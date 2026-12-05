@@ -24,8 +24,8 @@
 # Usage: ./build.sh          -> out/wired-linux-<version>.iso
 #        ./build.sh run      -> build, then boot it in QEMU
 #        KERNEL=7.4 ./build.sh      (a series: its newest stable release; or exact: 7.3.5)
-#        KERNEL_REV=2 ./build.sh    (linux-wired package revision: bump it when only the
-#                                    config changed, so systems pick up the rebuilt kernel)
+#        KERNEL_REV=2 ./build.sh    (one-off linux-wired revision; the usual place for it is
+#                                    kernel/revisions: bump it when only the config changed)
 #        LINUX_FIRMWARE=20261110 ./build.sh   (a linux-firmware tag; default: latest)
 #        ./build.sh publish  -> copy the built packages to $REPO_DIR/x86_64 (~/wired/repo) and
 #                               run $PUBLISH_SCRIPT (~/wired/publish-repo.sh): sign + upload
@@ -35,7 +35,6 @@ cd "$(dirname "$(readlink -f "$0")")"
 ROOT=$PWD
 . overlay/etc/os-release
 KERNEL=${KERNEL:-7.3}
-KERNEL_REV=${KERNEL_REV:-1}
 STABLE=https://github.com/gregkh/linux.git
 ISO="$ROOT/out/wired-linux-${VERSION_ID}.iso"
 WORK="$ROOT/work"
@@ -239,12 +238,49 @@ fi
 
 rm -rf "$WORK"
 
+# Wired's own repository: its public key in xbps' format (the file name is the key's MD5
+# fingerprint, computed like xbps does: over the ssh-rsa encoding) + its URL, for the ISO
+# (wired-install) and for wired-base (so key or URL changes reach installed systems)
+if [ -f repo/wired-repo.pub.pem ]; then
+    for tool in openssl ssh-keygen base64; do
+        command -v "$tool" >/dev/null || { echo "missing: $tool (needed for repo/wired-repo.pub.pem)"; exit 1; }
+    done
+    ( . repo/wired.conf
+      [ -n "${URL:-}" ] || { echo "repo/wired.conf: URL is empty"; exit 1; }
+      fp=$(ssh-keygen -i -m PKCS8 -f repo/wired-repo.pub.pem | ssh-keygen -l -E md5 -f - | awk '{print $2}')
+      fp=${fp#MD5:}
+      bits=$(openssl pkey -pubin -in repo/wired-repo.pub.pem -noout -text | sed -n 's/.*(\([0-9]*\) bit).*/\1/p')
+      who=$(printf '%s' "${SIGNED_BY:-Wired Linux}" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+      mkdir -p "$WORK/wired-repo/keys"
+      cat > "$WORK/wired-repo/keys/$fp.plist" <<EOK
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>public-key</key>
+	<data>$(base64 -w0 repo/wired-repo.pub.pem)</data>
+	<key>public-key-size</key>
+	<integer>${bits:-4096}</integer>
+	<key>signature-by</key>
+	<string>$who</string>
+</dict>
+</plist>
+EOK
+      printf '%s\n' "${URL%/}" > "$WORK/wired-repo/url"
+      log "Wired repository: ${URL%/} (key $fp)"
+    )
+else
+    log "No repo/wired-repo.pub.pem: the Wired repository stays disabled (see README)"
+fi
+
 # -------------------------------------------------------------- packages ---
 # linux-wired: the kernel image (in its modules dir, like Arch) + modules; "preserve" keeps the
 # previous version's files on update, and its hooks run wired-kernel (packages/linux-wired/).
 # wired-base: Wired's own tools. Unsigned here; publishing re-indexes and signs them.
 XB="$CACHE/xbps-static"
-KPKG="linux-wired-$(make -C "$KSRC" -s kernelversion)_$KERNEL_REV"
+KPKGVER=$(make -C "$KSRC" -s kernelversion)
+KERNEL_REV=${KERNEL_REV:-$(sed -n "s/^$KPKGVER=//p" kernel/revisions 2>/dev/null | tail -n 1)}
+KPKG="linux-wired-${KPKGVER}_${KERNEL_REV:-1}"
 BPKG="wired-base-${VERSION_ID}_1"
 log "Packaging $KPKG and $BPKG"
 mkdir -p "$PKGS" "$WORK/pkg/linux" "$WORK/pkg/base"
@@ -264,8 +300,17 @@ install -Dm755 packages/wired-base/wired-kernel "$B/usr/bin/wired-kernel"
 install -Dm755 "$W_BIN"                         "$B/usr/local/bin/w"      # Void's procps-ng owns /usr/bin/w
 install -Dm755 overlay/usr/bin/fetch            "$B/usr/local/bin/fetch"
 install -Dm644 packages/wired-base/dracut.conf  "$B/usr/lib/dracut/dracut.conf.d/10-wired.conf"
+install -Dm644 packages/wired-base/profile.sh   "$B/etc/profile.d/wired.sh"
+install -Dm644 packages/wired-base/10-wired-ignore.conf "$B/usr/share/xbps.d/10-wired-ignore.conf"
+install -m755  packages/wired-base/INSTALL      "$B/INSTALL"
+printf 'NAME="Wired Linux"\nVERSION_ID=%s\nBASE="Void Linux (glibc)"\n' "$VERSION_ID" > "$B/usr/lib/wired-release"
+if [ -f "$WORK/wired-repo/url" ]; then
+    install -Dm644 -t "$B/var/db/xbps/keys" "$WORK"/wired-repo/keys/*.plist
+    printf '# The Wired Linux repository (wired-base; signed, key in /var/db/xbps/keys)\nrepository=%s\n' \
+        "$(cat "$WORK/wired-repo/url")" > "$B/usr/share/xbps.d/20-wired-repo.conf"
+fi
 (cd "$PKGS" && "$XB/xbps-create" -q -A x86_64 -n "$BPKG" \
-    -s "Wired Linux base: w, fetch, wired-kernel" -D "dracut>=0" \
+    -s "Wired Linux base: w, fetch, wired-kernel, xbps settings" -D "dracut>=0" \
     -l MIT -H https://repo.lainiwakura.cc "$B")
 "$XB/xbps-rindex" -a "$PKGS"/*.xbps >/dev/null
 mkdir -p "$WORK/rootfs" "$WORK/iso/boot/grub" "$ROOT/out"
@@ -301,37 +346,10 @@ done
 # Void's repository signing keys (xbps won't trust unknown keys non-interactively)
 install -d "$R/var/db/xbps/keys"
 install -m644 "$CACHE"/void-keys/*.plist "$R/var/db/xbps/keys/"
-# Wired's own repository: its public key in xbps' format (the file name is the key's MD5
-# fingerprint, computed like xbps does: over the ssh-rsa encoding) + the URL for wired-install
-if [ -f repo/wired-repo.pub.pem ]; then
-    for tool in openssl ssh-keygen base64; do
-        command -v "$tool" >/dev/null || { echo "missing: $tool (needed for repo/wired-repo.pub.pem)"; exit 1; }
-    done
-    ( . repo/wired.conf
-      [ -n "${URL:-}" ] || { echo "repo/wired.conf: URL is empty"; exit 1; }
-      fp=$(ssh-keygen -i -m PKCS8 -f repo/wired-repo.pub.pem | ssh-keygen -l -E md5 -f - | awk '{print $2}')
-      fp=${fp#MD5:}
-      bits=$(openssl pkey -pubin -in repo/wired-repo.pub.pem -noout -text | sed -n 's/.*(\([0-9]*\) bit).*/\1/p')
-      who=$(printf '%s' "${SIGNED_BY:-Wired Linux}" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
-      cat > "$R/var/db/xbps/keys/$fp.plist" <<EOK
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>public-key</key>
-	<data>$(base64 -w0 repo/wired-repo.pub.pem)</data>
-	<key>public-key-size</key>
-	<integer>${bits:-4096}</integer>
-	<key>signature-by</key>
-	<string>$who</string>
-</dict>
-</plist>
-EOK
-      printf 'URL=%s\n' "${URL%/}" > "$R/etc/wired-repo.conf"
-      log "Wired repository: ${URL%/} (key $fp)"
-    )
-else
-    log "No repo/wired-repo.pub.pem: the Wired repository stays disabled (see README)"
+# Wired's own repository (key + URL prepared above, before packaging)
+if [ -f "$WORK/wired-repo/url" ]; then
+    install -m644 "$WORK"/wired-repo/keys/*.plist "$R/var/db/xbps/keys/"
+    printf 'URL=%s\n' "$(cat "$WORK/wired-repo/url")" > "$R/etc/wired-repo.conf"
 fi
 # CA bundle for HTTPS mirrors: only the Mozilla set, never the build machine's local CAs
 mkdir -p "$R/etc/ssl/certs"

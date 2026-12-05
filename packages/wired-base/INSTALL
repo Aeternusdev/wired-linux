@@ -1,0 +1,14 @@
+#!/bin/sh
+# wired-base package hook (xbps runs it inside the system): $1 = pre|post.
+# Wired 0.6–0.8.0 wrote its xbps settings to /etc/xbps.d, where they'd hide this package's
+# copies in /usr/share/xbps.d: remove them if they're still the generated ones.
+[ "$1" = post ] || exit 0
+for f in /etc/xbps.d/10-wired-ignore.conf /etc/xbps.d/20-wired-repo.conf; do
+    [ -f "$f" ] || continue
+    case "$(head -n 1 "$f")" in
+        "# Wired Linux ships its own kernel"*|"# The Wired Linux repository"*)
+            rm -f "$f"
+            echo "wired-base: removed $f (now in /usr/share/xbps.d)" ;;
+    esac
+done
+exit 0

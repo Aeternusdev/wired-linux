@@ -17,8 +17,9 @@ Without these, Wired can't be called stable.
 - [x] Kernel as a package (`linux-wired`) in the Wired repository, following the stable 7.x.y series
 - [x] Kernel package hooks: build the initramfs, copy kernel + initramfs to the ESP, rewrite `limine.conf` (`wired-kernel`)
 - [x] Keep the previous kernel as a Limine menu entry (rollback when an update breaks boot)
-- [ ] `wired-install`, `w`, `fetch` and artwork as packages, so 1.0 → 1.1 is a `w -Syu`, not a reinstall
-      *(w, fetch and wired-kernel are in `wired-base`; wired-install and artwork still to do)*
+- [x] Wired's own files as packages, so 1.0 → 1.1 is a `w -Syu`, not a reinstall: `wired-base` has
+      `w`, `fetch`, `wired-kernel`, the version, the xbps settings and the repository key (0.8.1).
+      The installer stays on the ISO; artwork comes with the visual identity (1.0)
 - [ ] Close the intermittent "mouse missing until replugged" bug (0.6) and any other boot races
 - [x] Broad kernel config: Wi-Fi, Bluetooth, Intel/NVIDIA GPUs, laptops, KVM, containers (~290 modules)
 

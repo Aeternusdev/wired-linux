@@ -1,8 +1,10 @@
 #!/bin/sh
 # fetch — tiny system info, fastfetch-style
 [ -f /etc/os-release ] && . /etc/os-release
-# installed systems are Void underneath; Wired's identity lives here
+# installed systems are Void underneath: this machine's settings (desktop), then Wired's
+# version from the wired-base package (it wins over what older installers wrote in /etc)
 [ -f /etc/wired-release ] && . /etc/wired-release
+[ -f /usr/lib/wired-release ] && . /usr/lib/wired-release
 os="$NAME $VERSION_ID"
 [ -n "$BASE" ] && os="$os ($BASE base)"
 
