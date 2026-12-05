@@ -1,5 +1,7 @@
 # Wired Linux
 
+[![test](https://github.com/Aeternusdev/wired-linux/actions/workflows/test.yml/badge.svg)](https://github.com/Aeternusdev/wired-linux/actions/workflows/test.yml)
+
 A small Linux distro: Linux stable (Greg Kroah-Hartman's tree, compiled from source with Wired's
 config and shipped as the `linux-wired` package) on top of a **Void Linux (glibc)** base. The ISO
 boots into a BusyBox live root shell, Arch-style;
@@ -11,6 +13,25 @@ encryption; the live system has Wi-Fi (`wifi`), and everything can also be insta
 (`wired-strap`, `wired-fstab`, `wired-chroot`, `wired-boot`).
 
 Boots on BIOS and UEFI, from a CD or a USB stick (hybrid ISO).
+
+## Download
+
+**[Wired Linux 0.9.1](https://repo.lainiwakura.cc/iso/0.9.1/wired-linux-0.9.1.iso)** (215 MB, x86_64,
+[release notes](CHANGELOG.md)). The newest version is always described in
+[`latest.json`](https://repo.lainiwakura.cc/iso/latest.json). Check the download (the key is
+also [in this repository](repo/wired-repo.pub.pem)):
+
+```sh
+curl -O https://repo.lainiwakura.cc/iso/0.9.1/SHA256SUMS -O https://repo.lainiwakura.cc/iso/0.9.1/SHA256SUMS.sig
+openssl dgst -sha256 -verify repo/wired-repo.pub.pem -signature SHA256SUMS.sig SHA256SUMS && sha256sum -c SHA256SUMS
+```
+
+Write it to a USB stick (`dd`, see below, or Ventoy), boot it, connect (`wifi` if there's no
+cable) and run `wired-install`. It's a young distro made by one person: keep backups, and keep
+another system around for a while. Status and plans: [ROADMAP.md](ROADMAP.md).
+
+The code is under the [MIT license](LICENSE); the packages it builds and installs keep their own
+licenses (Linux: GPL-2.0, Void's packages: theirs).
 
 ## Build
 
@@ -390,6 +411,7 @@ Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` 
 |---|---|
 | `build.sh` | compiles the kernel, modules and tools, builds the rootfs, packs the live initramfs, makes the ISO |
 | `kernel/wired.config` | kernel options on top of `x86_64_defconfig` (boot essentials built in, the rest as modules) |
+| `.github/workflows/test.yml` | GitHub Actions: builds the ISO and runs `test/run.sh` on every push, everything on Sundays |
 | `CHANGELOG.md` | release notes per version (`./build.sh release` publishes them with the ISO) |
 | `kernel/revisions` | `linux-wired` package revision per kernel version (bump on config-only changes) |
 | `installer/` | `wired-install` source (Rust) |

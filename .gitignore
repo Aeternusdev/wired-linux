@@ -10,3 +10,4 @@
 *.pem
 !repo/wired-repo.pub.pem
 test/logs/
+/w/target/

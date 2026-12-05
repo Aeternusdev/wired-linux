@@ -52,7 +52,7 @@ Without these, Wired can't be called stable.
       system came up (`test/run.sh`) *(0.9.0)*
 - [x] The disk options and Steam in the tests too: Btrfs, LUKS (passphrase typed over the serial
       port), swap kinds; the live system's tools checked before installing *(0.9.1)*
-- [ ] Run it in GitHub Actions (or before every published ISO)
+- [x] Run it in GitHub Actions: every push (quick cases), everything on Sundays (`.github/workflows/test.yml`)
 - [ ] Real hardware list: nyx (AMD), at least one laptop and one Intel or NVIDIA machine
       (waiting for hardware; also covers Wi-Fi and the laptop items above)
 
