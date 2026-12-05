@@ -1,0 +1,100 @@
+# Builds the ISO and runs the automated install tests (test/run.sh) in QEMU with KVM.
+# Push / pull request: the quick cases. By hand (Actions > test > Run workflow): pick the cases,
+# e.g. "all". Every Sunday: everything, so a Void or kernel update that breaks something shows up.
+name: test
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  schedule:
+    - cron: '17 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: 'test/run.sh cases: quick, disks, all, or e.g. "uefi gnome"'
+        default: quick
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space (kernel tree, firmware, VM disks)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build dependencies + QEMU
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential flex bison bc libelf-dev libssl-dev git xorriso grub-pc-bin \
+            grub-efi-amd64-bin grub-common mtools busybox-static cpio fakeroot kbd console-data \
+            tzdata cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates \
+            zstd kmod qemu-system-x86 ovmf
+          rustup update stable
+
+      - name: KVM for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Newest 7.3.y kernel (cache key)
+        id: kernel
+        run: |
+          v=$(git ls-remote --tags https://github.com/gregkh/linux.git 'refs/tags/v7.3.*' |
+              sed -n 's|.*refs/tags/v\([0-9][0-9.]*\)$|\1|p' | sort -V | tail -n 1)
+          echo "version=${v:-7.3}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the kernel tree (incremental builds)
+        uses: actions/cache@v4
+        with:
+          path: kernel-src
+          key: kernel-${{ steps.kernel.outputs.version }}-${{ hashFiles('kernel/wired.config') }}
+          restore-keys: kernel-
+
+      - name: Cache tools, firmware and Void packages
+        uses: actions/cache@v4
+        with:
+          path: cache
+          key: cache-${{ hashFiles('build.sh') }}
+          restore-keys: cache-
+
+      - name: Build the ISO
+        run: ./build.sh
+
+      - name: Install tests
+        env:
+          CASES: ${{ github.event_name == 'schedule' && 'all' || inputs.cases || 'quick' }}
+        run: |
+          if [ "$CASES" = quick ]; then
+            rc=0
+            test/run.sh uefi none || rc=1
+            test/run.sh bios none || rc=1
+            test/run.sh uefi none btrfs,luks,file || rc=1
+            exit $rc
+          fi
+          # shellcheck disable=SC2086
+          test/run.sh $CASES
+
+      - name: Test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: |
+            test/logs/*/*.log
+            test/logs/*/install.conf
+          if-no-files-found: ignore
