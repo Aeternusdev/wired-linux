@@ -18,7 +18,7 @@ sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
                  cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates zstd
 # plus Rust: https://rustup.rs
 
-./build.sh            # -> out/wired-linux-0.8.2.iso
+./build.sh            # -> out/wired-linux-0.9.0.iso
 ./build.sh run        # build + boot in QEMU (KVM=1 ./build.sh run for speed)
 KERNEL=7.4 ./build.sh # a series (its newest stable release, 7.3 by default) or exact: KERNEL=7.3.5
 LINUX_FIRMWARE=20261110 ./build.sh   # pin a linux-firmware tag (default: latest)
@@ -35,7 +35,7 @@ only redo what changed. The installer needs internet access (it downloads Void p
 truncate -s 8G disk.img
 # UEFI (needs the ovmf package); drop -bios ... for BIOS
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd \
-    -cdrom out/wired-linux-0.8.2.iso -drive file=disk.img,format=raw
+    -cdrom out/wired-linux-0.9.0.iso -drive file=disk.img,format=raw
 # in the live shell:  wired-install
 # then boot the installed system without the ISO:
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
@@ -49,7 +49,7 @@ follows your host pointer (the default PS/2 mouse only moves after Ctrl+Alt+G gr
 ## Flash to a USB stick
 
 ```sh
-sudo dd if=out/wired-linux-0.8.2.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=out/wired-linux-0.9.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 (or just drop the .iso on a Ventoy stick)
 
@@ -194,6 +194,46 @@ override those paths. The static `xbps-rindex` from the build goes first in `PAT
 doesn't need xbps. When only the kernel config changed, bump that kernel version's revision in
 `kernel/revisions` (e.g. `7.3.7=2`), so installed systems see an update.
 
+## Unattended install and automated tests
+
+`wired-install --config FILE` installs without the interface, printing its log to stdout (exit
+code 0 on success). FILE is a few `key = value` lines (a flat subset of TOML):
+
+```toml
+disk = "/dev/sda"           # required — the whole disk is erased (only this mode works here)
+root_password = "..."       # required
+user = "lain"               # optional, with user_password
+user_password = "..."
+desktop = "gnome"           # gnome | plasma | xfce | sway | labwc | none
+boot = "both"               # both | uefi | bios
+hostname = "wired"
+timezone = "America/Sao_Paulo"
+locale = "en_US.UTF-8"
+keymap = "us"
+# also: mirror, esp_mib, swap_mib, packages, kernel_params, selftest
+```
+
+Every install, interactive or not, logs to `/tmp/wired-install.log` in the live system (read it
+there after a failure) and leaves a copy in the installed system's `/var/log/wired-install.log`.
+
+**`test/run.sh`** tests a whole install in QEMU with nobody at the keyboard:
+
+1. boots the newest ISO in `out/` with an `install.conf` handed over through QEMU's `fw_cfg`; the
+   live system's `rcS` finds it, installs on a blank virtio disk and powers off;
+2. boots the installed disk; `selftest = true` made the installer add a one-shot runit service
+   that waits for the network, checks every enabled service is running, prints
+   `WIRED-SELFTEST: PASS` (or `FAIL` with what failed) on the serial port and powers off.
+
+```sh
+test/run.sh              # UEFI, no desktop: the quick one
+test/run.sh bios gnome   # firmware uefi | bios, any desktop
+test/run.sh all          # uefi/none, bios/none, uefi/gnome, uefi/sway
+```
+
+Needs KVM and QEMU (+ OVMF for UEFI). Logs and disks go to `test/logs/<firmware>-<desktop>/`
+(`install.log`, `boot.log`); the exit code says whether everything passed. Each case downloads
+its packages from the Void mirror, so a desktop case takes a while.
+
 ## w (package manager)
 
 `w` speaks pacman and runs [xbps](https://github.com/void-linux/xbps) underneath, so packages come
@@ -245,6 +285,8 @@ Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` 
 | `packages/linux-wired/` | the kernel package's hooks (run `wired-kernel` after install/removal) |
 | `packages/wired-base/` | `wired-kernel`, dracut and xbps settings, login fetch; packaged with `w` and `fetch` |
 | `vm.sh` | test VM: `./vm.sh new` (fresh disk + ISO), `./vm.sh` (boot the install) |
+| `test/run.sh` | automated install + first-boot test in QEMU (unattended, serial-port reports) |
+| `installer/src/auto.rs` | `wired-install --config`: the unattended install |
 | `w/` | `w`, the pacman-style package manager front-end for xbps (Rust) |
 | `overlay/` | copied as-is on top of the root filesystem — edit this to customize |
 | `overlay/etc/init.d/rcS` | live boot script: mounts, keymap, hotplug (mdev), driver modules, DHCP |

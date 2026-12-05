@@ -49,3 +49,23 @@ for iface in /sys/class/net/*; do
     ip link set "$iface" up
     udhcpc -b -q -i "$iface" -s /usr/share/udhcpc/default.script >/dev/null 2>&1 &
 done
+
+# Unattended install, for automated tests (test/run.sh): QEMU hands over a config with
+#   -fw_cfg name=opt/wired/install.conf,file=...
+# The install runs in the background, reports on the serial port and powers off.
+autocfg=/sys/firmware/qemu_fw_cfg/by_name/opt/wired/install.conf/raw
+if [ -r "$autocfg" ]; then
+    cp "$autocfg" /tmp/install.conf
+    (
+        exec > /dev/ttyS0 2>&1
+        echo "WIRED-AUTO: unattended install with /tmp/install.conf"
+        i=0
+        while [ "$i" -lt 60 ] && ! ip route | grep -q '^default'; do
+            sleep 1
+            i=$((i + 1))
+        done
+        wired-install --config /tmp/install.conf
+        sync
+        poweroff
+    ) &
+fi

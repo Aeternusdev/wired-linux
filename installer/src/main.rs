@@ -1,5 +1,6 @@
 //! wired-install — TUI installer for Wired Linux.
 
+mod auto;
 mod efi;
 mod hw;
 mod install;
@@ -190,6 +191,26 @@ fn main() -> io::Result<()> {
     if !matches!(std::env::var("USER").as_deref(), Ok("root")) && unsafe_getuid() != 0 {
         eprintln!("wired-install must be run as root");
         std::process::exit(1);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--config") => {
+            let Some(path) = args.get(2) else {
+                eprintln!("usage: wired-install [--config FILE]");
+                std::process::exit(2);
+            };
+            std::process::exit(auto::main(path));
+        }
+        Some("-h" | "--help") => {
+            println!("usage: wired-install               interactive installer");
+            println!("       wired-install --config FILE  unattended install (see the README)");
+            return Ok(());
+        }
+        Some(a) => {
+            eprintln!("wired-install: unknown argument {a} (try --help)");
+            std::process::exit(2);
+        }
+        None => {}
     }
     // serial consoles report 0x0; give ratatui something sane
     if ratatui::crossterm::terminal::size().map(|(c, r)| c == 0 || r == 0).unwrap_or(true) {

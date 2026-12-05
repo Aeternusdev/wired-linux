@@ -331,6 +331,8 @@ log "Building root filesystem"
 mkdir -p "$R"/{bin,sbin,usr/bin,usr/sbin,etc,proc,sys,dev,tmp,run,root,var/log,mnt}
 chmod 1777 "$R/tmp"
 cp -a overlay/. "$R/"
+# scripts must stay executable even if a copy of the repo lost the bits (init can't run rcS)
+chmod 755 "$R/etc/init.d/rcS" "$R/etc/init.d/rcK" "$R/usr/bin/autologin" "$R/usr/bin/fetch"
 
 cp "$(command -v busybox)" "$R/bin/busybox"
 for applet in $("$R/bin/busybox" --list-full); do

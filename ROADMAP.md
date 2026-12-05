@@ -32,17 +32,18 @@ Without these, Wired can't be called stable.
 - [ ] Laptops: suspend/hibernate, backlight, battery, touchpads — drivers in since 0.8; still
       Intel SOF audio, and testing on real laptops
 - [x] KVM, overlayfs and the netfilter bits Docker/Podman need *(0.8)*
-- [ ] Save the full install log to `/var/log/wired-install.log`
+- [x] Save the full install log to `/var/log/wired-install.log` *(0.9.0)*
 - [ ] Encrypted root (LUKS) — dracut already paves the way
 - [ ] Btrfs with snapshots as an option (with the previous-kernel entry, Wired gets hard to break for good)
 - [ ] zram or a swapfile instead of only a swap partition
 - [ ] Steam option in the installer (enables Void's multilib repository)
-- [ ] Unattended mode: `wired-install --config install.toml`
+- [x] Unattended mode: `wired-install --config install.conf` *(0.9.0)*
 
 ## 0.9 — automated testing
 
-- [ ] Script / GitHub Actions: unattended install of the ISO in QEMU, BIOS and UEFI, every desktop,
-      reboot, check the system came up
+- [x] Script: unattended install of the ISO in QEMU, BIOS and UEFI, any desktop, reboot, check the
+      system came up (`test/run.sh`) *(0.9.0)*
+- [ ] Run it in GitHub Actions (or before every published ISO)
 - [ ] Real hardware list: nyx (AMD), at least one laptop and one Intel or NVIDIA machine
 
 ## 1.0 — release

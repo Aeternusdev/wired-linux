@@ -24,6 +24,9 @@ use crate::system::{self as sys, Disk, FreeRegion, PartInfo, WIRED_LIB, WIRED_RE
 
 const TARGET: &str = "/mnt";
 const MIB: u64 = 1024 * 1024;
+/// The install log while installing (live system); copied to /var/log/wired-install.log.
+pub const LOG_FILE: &str = "/tmp/wired-install.log";
+const SELFTEST_RUN: &str = include_str!("selftest.sh");
 const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
 /// Void packages we never want (Void's kernel, the firmware meta-packages). The same file
@@ -277,6 +280,9 @@ pub struct Config {
     pub root_password: Option<String>,
     pub user: Option<User>,
     pub kernel_params: String,
+    /// Automated tests: the installed system reports its first boot on the serial port and
+    /// powers off (a one-shot runit service, see selftest())
+    pub selftest: bool,
 }
 
 impl Default for Config {
@@ -301,6 +307,7 @@ impl Default for Config {
             root_password: None,
             user: None,
             kernel_params: "quiet loglevel=3".into(),
+            selftest: false,
         }
     }
 }
@@ -418,6 +425,10 @@ pub fn spawn(cfg: Config, tx: Sender<Msg>) {
         let inst = Installer { cfg: &cfg, tx: &tx };
         let r = inst.run();
         if r.is_err() {
+            if let Err(e) = &r {
+                inst.log(format!("ERROR: {e}"));
+            }
+            inst.log(format!("The full log is in {LOG_FILE}"));
             inst.cleanup();
         }
         let _ = tx.send(Msg::Done(r));
@@ -433,7 +444,42 @@ struct Installer<'a> {
 
 impl Installer<'_> {
     fn log(&self, s: impl Into<String>) {
-        let _ = self.tx.send(Msg::Log(s.into()));
+        let s = s.into();
+        // everything also goes to a file: /tmp in the live system (readable after a failure),
+        // copied to the installed system's /var/log at the end
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(LOG_FILE) {
+            let _ = writeln!(f, "{s}");
+        }
+        let _ = self.tx.send(Msg::Log(s));
+    }
+
+    /// Starts the log file with what's being installed (no passwords).
+    fn log_header(&self) {
+        let _ = fs::write(LOG_FILE, "");
+        let cfg = self.cfg;
+        let version = fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string())))
+            .unwrap_or_else(|| "Wired Linux".into());
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        self.log(format!("wired-install log — {version}, started at {secs} (Unix time)"));
+        self.log(format!(
+            "  disk {} · mode {:?} · boot {} · desktop {} · swap {} MiB",
+            cfg.disk.as_ref().map(|d| d.path.as_str()).unwrap_or("?"),
+            cfg.mode,
+            cfg.boot.label(),
+            cfg.desktop.label(),
+            cfg.swap_mib
+        ));
+        self.log(format!(
+            "  host {} · {} · {} · keymap {} · user {}",
+            cfg.hostname,
+            cfg.timezone,
+            cfg.locale,
+            cfg.keymap,
+            cfg.user.as_ref().map(|u| u.name.as_str()).unwrap_or("-")
+        ));
+        self.log(format!("  mirror {} · extra packages: {}", cfg.mirror, if cfg.packages.is_empty() { "-" } else { &cfg.packages }));
     }
 
     fn step(&self, i: usize) {
@@ -521,6 +567,7 @@ impl Installer<'_> {
     fn run(&self) -> R {
         let cfg = self.cfg;
         let disk = cfg.disk.clone().ok_or("no disk selected")?;
+        self.log_header();
 
         self.step(0);
         self.release_disk(&disk);
@@ -583,6 +630,9 @@ impl Installer<'_> {
         self.step(7);
         self.configure(&root_uuid, &esp_uuid, swap_uuid.as_deref())?;
         self.desktop_setup()?;
+        if cfg.selftest {
+            self.selftest()?;
+        }
 
         self.step(8);
         self.users()?;
@@ -598,11 +648,16 @@ impl Installer<'_> {
         self.install_kernel(&parts)?;
 
         self.step(10);
+        self.log("Installation complete.");
+        // the log so far, kept in the new system (root-only: it names the disk layout and users)
+        let dest = format!("{TARGET}/var/log/wired-install.log");
+        if fs::copy(LOG_FILE, &dest).is_ok() {
+            let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
+        }
         self.umount_pseudo();
         self.sh("sync", &[])?;
         self.sh("umount", &[&format!("{TARGET}/boot")])?;
         self.sh("umount", &[TARGET])?;
-        self.log("Installation complete.");
         Ok(())
     }
 
@@ -1207,6 +1262,19 @@ impl Installer<'_> {
             self.enable_service(dm)?;
         }
         Ok(())
+    }
+
+    /// One-shot runit service for automated tests: on the first boot it waits for the network,
+    /// checks every enabled service is running, prints the result to the serial port
+    /// ("WIRED-SELFTEST: PASS" or "FAIL <what>"), removes itself and powers off.
+    fn selftest(&self) -> R {
+        self.log("  selftest: the first boot reports on the serial port and powers off");
+        self.write("/etc/sv/wired-selftest/run", SELFTEST_RUN)?;
+        let run = format!("{TARGET}/etc/sv/wired-selftest/run");
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        // like Void's own services: runit's state lives in /run (/ may still be read-only)
+        let _ = symlink("/run/runit/supervise.wired-selftest", format!("{TARGET}/etc/sv/wired-selftest/supervise"));
+        self.enable_service("wired-selftest")
     }
 
     fn users(&self) -> R {
