@@ -18,7 +18,7 @@ sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
                  cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates zstd
 # plus Rust: https://rustup.rs
 
-./build.sh            # -> out/wired-linux-0.8.1.iso
+./build.sh            # -> out/wired-linux-0.8.2.iso
 ./build.sh run        # build + boot in QEMU (KVM=1 ./build.sh run for speed)
 KERNEL=7.4 ./build.sh # a series (its newest stable release, 7.3 by default) or exact: KERNEL=7.3.5
 LINUX_FIRMWARE=20261110 ./build.sh   # pin a linux-firmware tag (default: latest)
@@ -35,7 +35,7 @@ only redo what changed. The installer needs internet access (it downloads Void p
 truncate -s 8G disk.img
 # UEFI (needs the ovmf package); drop -bios ... for BIOS
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd \
-    -cdrom out/wired-linux-0.8.1.iso -drive file=disk.img,format=raw
+    -cdrom out/wired-linux-0.8.2.iso -drive file=disk.img,format=raw
 # in the live shell:  wired-install
 # then boot the installed system without the ISO:
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
@@ -49,7 +49,7 @@ follows your host pointer (the default PS/2 mouse only moves after Ctrl+Alt+G gr
 ## Flash to a USB stick
 
 ```sh
-sudo dd if=out/wired-linux-0.8.1.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=out/wired-linux-0.8.2.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 (or just drop the .iso on a Ventoy stick)
 
@@ -134,7 +134,7 @@ so `w -Syu` brings it to installed systems: `w`, `fetch` and the login `fetch`
 (`/etc/profile.d/wired.sh`), `wired-kernel` and dracut's settings, the Wired version
 (`/usr/lib/wired-release`), the `ignorepkg` list and the Wired repository with its signing key
 (`/usr/share/xbps.d/`, `/var/db/xbps/keys/`). To change one of the xbps files, copy it to
-`/etc/xbps.d/` under the same name: that copy wins. (Installs from before 0.8.1 had generated
+`/etc/xbps.d/` under the same name: that copy wins. (Installs from before 0.8.2 had generated
 copies there; `wired-base` removes them so its own take effect.) The installer itself only lives
 on the ISO.
 
@@ -173,8 +173,16 @@ kernels are); entries for other systems in `/etc/wired-boot/extra.conf`. Edit th
 `wired-kernel`. `wired-kernel rebuild` rebuilds every initramfs (after changing dracut's config),
 `wired-kernel list` shows which kernel boots by default.
 
-Systems installed with 0.7 can switch with `w -Sy linux-wired`: wired-kernel reads their settings
-back from `limine.conf`, keeps their old kernel as the previous one, and takes over from there.
+Systems installed before 0.8 switch with `w -Sy linux-wired` (enable the Wired repository first
+if their `/etc/xbps.d/20-wired-repo.conf` has it commented out). wired-kernel reads their settings
+back from `limine.conf`, keeps the other systems' entries, and keeps their old kernel bootable: a
+0.7 kernel becomes the *previous kernel*; a 0.6 one (everything built in, with `wired-fw.cpio`) is
+moved to `old/` on the ESP with its own *Wired Linux (pre-0.8 kernel)* entry in
+`/etc/wired-boot/extra.conf` (delete that block and the folder once you don't need it).
+
+0.6 had `dracut` and the firmware packages on its `ignorepkg` list, so on those systems also run
+`w -S dracut linux-firmware-amd` (or `-intel`/`-nvidia` for that GPU). wired-kernel refuses to
+touch the boot menu without dracut, and warns about a GPU whose firmware package is missing.
 
 ### Publishing packages
 
