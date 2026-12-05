@@ -91,6 +91,12 @@ PipeWire as the sound server (WirePlumber, PulseAudio and ALSA compatibility), s
 XDG autostart, `/etc/sway/config.d/50-wired.conf` or `/etc/xdg/labwc/autostart`. It's installed
 in a second xbps run after the base system, so a failure there is easy to tell apart.
 
+elogind runs only as its runit service. Void's elogind can also be started by whoever asks for
+it first: by D-Bus activation (`/etc/dbus-1/system-services/org.freedesktop.login1.service`
+now asks runit instead) or by a PAM session that opens before elogind is up. greetd starts
+with no wait, so for Sway and labwc its service lives in `/etc/sv/wired-greetd` (still named
+`greetd` for `sv`) and starts greetd only once elogind is on the bus.
+
 ### Install modes
 
 - **Erase the whole disk**: fresh GPT, Wired's own ESP, UEFI + BIOS boot. The default.

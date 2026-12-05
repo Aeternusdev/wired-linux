@@ -1207,6 +1207,19 @@ impl Installer<'_> {
         // seat/session management: elogind (started next to dbus, polkit is dbus-activated)
         self.enable_service("dbus")?;
         self.enable_service("elogind")?;
+        // elogind's package also lets D-Bus start it (`elogind --daemon`) for whoever asks
+        // logind first. When the greeter or NetworkManager asks before the runit service is
+        // up, that copy runs outside runit and the service fails forever ("already running").
+        // /etc/dbus-1/system-services wins over /usr/share: D-Bus asks runit instead.
+        self.write(
+            "/etc/dbus-1/system-services/org.freedesktop.login1.service",
+            "# Wired Linux (wired-install): elogind is a runit service; D-Bus asks runit to start it\n\
+             # rather than starting a second, unsupervised elogind\n\
+             [D-BUS Service]\n\
+             Name=org.freedesktop.login1\n\
+             Exec=/usr/bin/sv start elogind\n\
+             User=root\n",
+        )?;
         if d.network_manager() {
             self.enable_service("NetworkManager")?;
         }
@@ -1258,10 +1271,51 @@ impl Installer<'_> {
             }
             _ => {}
         }
-        if let Some(dm) = d.display_manager() {
-            self.enable_service(dm)?;
+        match d.display_manager() {
+            Some("greetd") => self.greetd_service()?,
+            Some(dm) => self.enable_service(dm)?,
+            None => {}
         }
         Ok(())
+    }
+
+    /// greetd, started only once elogind is on the bus. Void's own greetd service starts right
+    /// away: the greeter's PAM session (pam_elogind) then launches an elogind of its own,
+    /// before D-Bus is up and outside runit, and Void's elogind service fails forever
+    /// ("already running"). gdm, sddm and lightdm wait for D-Bus, which is enough for them.
+    /// The service keeps its name (`sv restart greetd`); only its directory is Wired's.
+    fn greetd_service(&self) -> R {
+        if !self.exists("/etc/sv/greetd") {
+            self.log("  service greetd not available, skipping");
+            return Ok(());
+        }
+        const DIR: &str = "/etc/sv/wired-greetd";
+        self.write(
+            &format!("{DIR}/run"),
+            "#!/bin/sh\n\
+             # Wired Linux (wired-install): Void's greetd service, started once elogind is up.\n\
+             # Started earlier, the greeter's PAM session would launch its own elogind outside\n\
+             # runit (before D-Bus is up), and the elogind service would fail forever.\n\
+             exec 2>&1\n\
+             sv check dbus >/dev/null || exit 1\n\
+             dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \\\n\
+             \x20   org.freedesktop.DBus.NameHasOwner string:org.freedesktop.login1 2>/dev/null |\n\
+             \x20   grep -q 'boolean true' || exit 1\n\
+             exec greetd\n",
+        )?;
+        self.write(&format!("{DIR}/log/run"), "#!/bin/sh\nexec vlogger -t greetd -p daemon\n")?;
+        for f in ["run", "log/run"] {
+            let full = format!("{TARGET}{DIR}/{f}");
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        }
+        // runit's state in /run, under the same names as Void's greetd service
+        let _ = symlink("/run/runit/supervise.greetd", format!("{TARGET}{DIR}/supervise"));
+        let _ = symlink("/run/runit/supervise.greetd-log", format!("{TARGET}{DIR}/log/supervise"));
+        let link = format!("{TARGET}/etc/runit/runsvdir/default/greetd");
+        fs::create_dir_all(format!("{TARGET}/etc/runit/runsvdir/default")).ok();
+        let _ = fs::remove_file(&link);
+        self.log(format!("  enable service greetd ({DIR})"));
+        symlink(DIR, &link).map_err(|e| e.to_string())
     }
 
     /// One-shot runit service for automated tests: on the first boot it waits for the network,
