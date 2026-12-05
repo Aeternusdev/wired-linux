@@ -19,6 +19,7 @@ use gpt::mbr::ProtectiveMBR;
 use gpt::partition_types;
 
 use crate::efi;
+use crate::firmware;
 use crate::system::{self as sys, Disk, FreeRegion, PartInfo, WIRED_LIB, ZONEINFO_DIR};
 
 const TARGET: &str = "/mnt";
@@ -124,6 +125,137 @@ impl Mode {
     }
 }
 
+/// Graphical environment installed on top of base-system.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Desktop {
+    Gnome,
+    Plasma,
+    Xfce,
+    Sway,
+    Labwc,
+    None,
+}
+
+/// What every graphical choice gets: session/seat management, Mesa (radeonsi,
+/// llvmpipe, virgl + RADV), PipeWire audio, fonts, XDG basics.
+const DESKTOP_COMMON: &[&str] = &[
+    "dbus",
+    "elogind",
+    "polkit",
+    "mesa-dri",
+    "mesa-vulkan-radeon",
+    "vulkan-loader",
+    "pipewire",
+    "wireplumber",
+    "alsa-pipewire",
+    "xdg-user-dirs",
+    "xdg-utils",
+    "dejavu-fonts-ttf",
+];
+
+impl Desktop {
+    pub const ALL: [Desktop; 6] = [Desktop::Gnome, Desktop::Plasma, Desktop::Xfce, Desktop::Sway, Desktop::Labwc, Desktop::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Desktop::Gnome => "GNOME",
+            Desktop::Plasma => "KDE Plasma",
+            Desktop::Xfce => "Xfce",
+            Desktop::Sway => "Sway",
+            Desktop::Labwc => "labwc",
+            Desktop::None => "None",
+        }
+    }
+
+    pub fn long_label(self) -> &'static str {
+        match self {
+            Desktop::Gnome => "GNOME          Wayland, GDM login (default)",
+            Desktop::Plasma => "KDE Plasma     Wayland, SDDM login",
+            Desktop::Xfce => "Xfce           X11, LightDM login, light",
+            Desktop::Sway => "Sway           tiling Wayland, greetd login",
+            Desktop::Labwc => "labwc          stacking Wayland, greetd login",
+            Desktop::None => "None           console only",
+        }
+    }
+
+    pub fn graphical(self) -> bool {
+        self != Desktop::None
+    }
+
+    /// Full desktops manage the network with NetworkManager; the rest keep dhcpcd.
+    pub fn network_manager(self) -> bool {
+        matches!(self, Desktop::Gnome | Desktop::Plasma | Desktop::Xfce)
+    }
+
+    /// Void packages for this desktop (on top of DESKTOP_COMMON).
+    pub fn packages(self) -> Vec<&'static str> {
+        let own: &[&str] = match self {
+            Desktop::Gnome => &["gnome-core", "gdm", "gnome-console", "gnome-text-editor", "NetworkManager"],
+            Desktop::Plasma => &["kde-plasma", "kde-baseapps", "sddm", "NetworkManager"],
+            Desktop::Xfce => &[
+                "xfce4",
+                "xorg-minimal",
+                "xorg-fonts",
+                "lightdm",
+                "lightdm-gtk-greeter",
+                "NetworkManager",
+                "network-manager-applet",
+                "xfce4-pulseaudio-plugin",
+                "xfce4-whiskermenu-plugin",
+                "pavucontrol",
+            ],
+            Desktop::Sway => &[
+                "sway",
+                "foot",
+                "wmenu",
+                "swaylock",
+                "swayidle",
+                "mako",
+                "grim",
+                "slurp",
+                "xdg-desktop-portal-wlr",
+                "greetd",
+                "tuigreet",
+            ],
+            Desktop::Labwc => &[
+                "labwc",
+                "labwc-menu-generator",
+                "foot",
+                "fuzzel",
+                "swaybg",
+                "mako",
+                "xdg-desktop-portal-wlr",
+                "xdg-desktop-portal-gtk",
+                "greetd",
+                "tuigreet",
+            ],
+            Desktop::None => return Vec::new(),
+        };
+        DESKTOP_COMMON.iter().chain(own).copied().collect()
+    }
+
+    /// runit service of the login screen.
+    pub fn display_manager(self) -> Option<&'static str> {
+        match self {
+            Desktop::Gnome => Some("gdm"),
+            Desktop::Plasma => Some("sddm"),
+            Desktop::Xfce => Some("lightdm"),
+            Desktop::Sway | Desktop::Labwc => Some("greetd"),
+            Desktop::None => None,
+        }
+    }
+
+    /// Smallest root partition that leaves room to work after installing (GiB).
+    pub fn min_root_gib(self) -> u64 {
+        match self {
+            Desktop::Gnome | Desktop::Plasma => 12,
+            Desktop::Xfce => 8,
+            Desktop::Sway | Desktop::Labwc => 6,
+            Desktop::None => 4,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct User {
     pub name: String,
@@ -147,6 +279,7 @@ pub struct Config {
     pub esp_mib: u64,
     pub swap_mib: u64,
     pub mirror: String,
+    pub desktop: Desktop,
     pub packages: String,
     pub hostname: String,
     pub timezone: String,
@@ -170,6 +303,7 @@ impl Default for Config {
             esp_mib: 512,
             swap_mib: 0,
             mirror: MIRRORS[0].0.into(),
+            desktop: Desktop::Gnome,
             packages: String::new(),
             hostname: "wired".into(),
             timezone: "UTC".into(),
@@ -208,13 +342,15 @@ impl Config {
     /// Everything that must be fixed before installing.
     pub fn problems(&self) -> Vec<String> {
         let mut p = Vec::new();
-        const MIN_ROOT: u64 = 4 * 1024 * MIB;
+        let gib = self.desktop.min_root_gib();
+        let min_root = gib * 1024 * MIB;
+        let need = if self.desktop.graphical() { format!(" with {}", self.desktop.label()) } else { String::new() };
         match (&self.disk, self.mode) {
             (None, _) => p.push("choose a disk".into()),
             (Some(_), Mode::Erase) => {
                 let root = self.plan().last().map(|r| r.mib).unwrap_or(0);
-                if root < 4096 {
-                    p.push("not enough space: root needs at least 4 GiB".into());
+                if root * MIB < min_root {
+                    p.push(format!("not enough space: root needs at least {gib} GiB{need}"));
                 }
             }
             (Some(_), mode) => {
@@ -224,12 +360,12 @@ impl Config {
                 match mode {
                     Mode::FreeSpace => match &self.free {
                         None => p.push("choose a free space region".into()),
-                        Some(f) if f.size() < MIN_ROOT => p.push("the free region needs at least 4 GiB".into()),
+                        Some(f) if f.size() < min_root => p.push(format!("the free region needs at least {gib} GiB{need}")),
                         _ => {}
                     },
                     _ => match &self.root_part {
                         None => p.push("choose the partition to install on".into()),
-                        Some(r) if r.size() < MIN_ROOT => p.push("that partition is smaller than 4 GiB".into()),
+                        Some(r) if r.size() < min_root => p.push(format!("that partition is smaller than {gib} GiB{need}")),
                         Some(r) if r.is_esp() => p.push("can't install on the EFI partition".into()),
                         _ => {}
                     },
@@ -273,6 +409,7 @@ pub const STEPS: &[&str] = &[
     "Formatting",
     "Mounting",
     "Installing base system (xbps)",
+    "Installing desktop (xbps)",
     "Installing bootloader (Limine)",
     "Configuring system",
     "Creating users",
@@ -428,27 +565,38 @@ impl Installer<'_> {
         fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
         self.sh("mount", &["-t", "vfat", "-o", "umask=0077", &parts.esp, &format!("{TARGET}/boot")])?;
         let free = free_bytes(&format!("{TARGET}/boot"));
-        if free < 48 * MIB {
-            return Err(format!("the EFI partition only has {} free; Wired needs ~48 MiB", sys::human(free)));
+        let need = 48 * MIB + firmware::select().map(|s| s.bytes).unwrap_or(0);
+        if free < need {
+            return Err(format!(
+                "the EFI partition only has {} free; Wired needs ~{}",
+                sys::human(free),
+                sys::human(need)
+            ));
         }
 
         self.step(4);
         self.bootstrap()?;
 
         self.step(5);
-        if cfg.mode == Mode::Erase {
-            self.bootloader(&disk, &parts)?;
-        } else {
-            self.bootloader_shared(&parts)?;
-        }
+        self.install_desktop()?;
 
         self.step(6);
-        self.configure(&root_uuid, &esp_uuid, swap_uuid.as_deref())?;
+        let fw_dir = if cfg.mode == Mode::Erase { "/boot" } else { "/boot/EFI/wired" };
+        let fw = self.gpu_firmware(fw_dir)?;
+        if cfg.mode == Mode::Erase {
+            self.bootloader(&disk, &parts, fw.as_deref())?;
+        } else {
+            self.bootloader_shared(&parts, fw.as_deref())?;
+        }
 
         self.step(7);
-        self.users()?;
+        self.configure(&root_uuid, &esp_uuid, swap_uuid.as_deref())?;
+        self.desktop_setup()?;
 
         self.step(8);
+        self.users()?;
+
+        self.step(9);
         self.mount_pseudo()?;
         if self.exists("/usr/bin/xbps-reconfigure") {
             // runs every package's configure script inside the new system (locales, ca-certs, shells...)
@@ -661,31 +809,14 @@ impl Installer<'_> {
     }
 
     /// Shared ESP: everything of Wired's lives in EFI/wired; the firmware gets a boot entry.
-    fn bootloader_shared(&self, parts: &Parts) -> R {
+    fn bootloader_shared(&self, parts: &Parts, fw: Option<&str>) -> R {
         let cfg = self.cfg;
         let esp = parts.esp_part.as_ref().ok_or("no EFI partition")?;
         let dir = format!("{TARGET}/boot/EFI/wired");
         self.copy(&format!("{WIRED_LIB}/vmlinuz"), &format!("{dir}/vmlinuz-wired"), 0o644)?;
         self.copy(&format!("{WIRED_LIB}/limine/BOOTX64.EFI"), &format!("{dir}/BOOTX64.EFI"), 0o644)?;
 
-        let root = format!("root=PARTUUID={} ro rootwait", parts.root_partuuid);
-        let mut conf = format!(
-            "# Limine config — see https://github.com/limine-bootloader/limine/blob/trunk/CONFIG.md\n\
-             timeout: 5\n\
-             interface_branding: Wired Linux\n\
-             interface_branding_colour: 5\n\
-             \n\
-             /Wired Linux\n\
-             \x20   protocol: linux\n\
-             \x20   path: boot():/EFI/wired/vmlinuz-wired\n\
-             \x20   cmdline: {root} {}\n\
-             \n\
-             /Wired Linux (verbose boot)\n\
-             \x20   protocol: linux\n\
-             \x20   path: boot():/EFI/wired/vmlinuz-wired\n\
-             \x20   cmdline: {root}\n",
-            cfg.kernel_params.trim()
-        );
+        let mut conf = limine_conf(5, "/EFI/wired/vmlinuz-wired", fw, &parts.root_partuuid, &cfg.kernel_params);
         for (label, path) in self.other_systems() {
             self.log(format!("  found {label}: {path}"));
             conf += &format!("\n/{label}\n    protocol: efi\n    path: boot():{path}\n");
@@ -762,11 +893,26 @@ impl Installer<'_> {
             ignore += &format!("ignorepkg={p}\n");
         }
         self.write("/etc/xbps.d/10-wired-ignore.conf", &ignore)?;
-        self.write(
-            "/etc/xbps.d/20-wired-repo.conf",
-            "# The Wired Linux repository (kernel, wired-install, w, artwork) — not published yet.\n\
-             # repository=https://example.invalid/wired/current\n",
-        )?;
+        // Wired's own repository, if this ISO was built with its key (repo/ in the source tree).
+        // Listed after Void's, so it adds packages but never shadows Void's own.
+        let wired_repo = fs::read_to_string("/etc/wired-repo.conf")
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("URL=").map(|u| u.trim().trim_matches('"').to_string())))
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+        match &wired_repo {
+            Some(url) => {
+                self.log(format!("  Wired repository: {url}"));
+                self.write(
+                    "/etc/xbps.d/20-wired-repo.conf",
+                    &format!("# The Wired Linux repository (signed; key in /var/db/xbps/keys)\nrepository={url}\n"),
+                )?;
+            }
+            None => self.write(
+                "/etc/xbps.d/20-wired-repo.conf",
+                "# The Wired Linux repository — this ISO was built without it.\n\
+                 # repository=https://repo.example/wired\n",
+            )?,
+        }
 
         // Trusted signing keys: Void's official ones ship with the live ISO. xbps never
         // auto-accepts an unknown key (not even with -y), so an official mirror serving
@@ -777,18 +923,24 @@ impl Installer<'_> {
             let name = k.file_name().to_string_lossy().to_string();
             self.copy(&k.path().to_string_lossy(), &format!("{keys}/{name}"), 0o644)?;
         }
-        let official = MIRRORS.iter().any(|(u, _)| *u == mirror);
-        let answer = if official {
-            None
-        } else {
+        if !MIRRORS.iter().any(|(u, _)| *u == mirror) {
             self.log("  custom mirror: its signing key will be accepted on first use");
-            Some("y\n")
-        };
+        }
 
         let mut pkgs = vec!["base-system".to_string()];
         // r8169 & co. load NIC firmware at link-up, so it can live on the root fs
         pkgs.push("linux-firmware-network".into());
+        // crisper console font (same 8x16 cell size as the default)
+        pkgs.push("terminus-font".into());
         pkgs.extend(cfg.extra_packages());
+        self.xbps_install(&pkgs)
+    }
+
+    /// xbps-install into /mnt, using the repository config written to /mnt/etc/xbps.d.
+    fn xbps_install(&self, pkgs: &[String]) -> R {
+        let mirror = self.cfg.mirror.trim_end_matches('/');
+        // an unofficial mirror's key has to be accepted interactively (official keys ship with the ISO)
+        let answer = if MIRRORS.iter().any(|(u, _)| *u == mirror) { None } else { Some("y\n") };
         let mut args: Vec<&str> = vec!["-S", "-y", "-r", TARGET];
         args.extend(pkgs.iter().map(String::as_str));
         self.run_full(
@@ -797,11 +949,45 @@ impl Installer<'_> {
             answer,
             &[("XBPS_ARCH", "x86_64"), ("SSL_CA_CERT_FILE", CA_BUNDLE)],
             false,
-        )?;
-        Ok(())
+        )
+        .map(|_| ())
     }
 
-    fn bootloader(&self, disk: &Disk, parts: &Parts) -> R {
+    /// The graphical environment: one more xbps run, so a failure here is easy to tell apart.
+    fn install_desktop(&self) -> R {
+        let d = self.cfg.desktop;
+        if !d.graphical() {
+            self.log("  no desktop chosen: console-only system");
+            return Ok(());
+        }
+        self.log(format!("  {} ({} packages + dependencies, this is the big download)", d.label(), d.packages().len()));
+        let pkgs: Vec<String> = d.packages().into_iter().map(String::from).collect();
+        self.xbps_install(&pkgs)
+    }
+
+    /// Firmware cpio for built-in GPU drivers, written into `dir` on the ESP.
+    /// Returns its path for limine.conf (relative to the ESP root).
+    fn gpu_firmware(&self, dir: &str) -> R<Option<String>> {
+        let Some(sel) = firmware::select() else {
+            self.log("  no AMD GPU found: no firmware image needed");
+            return Ok(None);
+        };
+        self.log(format!("  {}", sel.why));
+        for f in sel.files.iter().take(12) {
+            self.log(format!("    {f}"));
+        }
+        if sel.files.len() > 12 {
+            self.log(format!("    ... and {} more", sel.files.len() - 12));
+        }
+        let full = format!("{TARGET}{dir}/wired-fw.cpio");
+        fs::create_dir_all(format!("{TARGET}{dir}")).map_err(|e| e.to_string())?;
+        self.log(format!("  write {dir}/wired-fw.cpio ({} files, {})", sel.files.len(), sys::human(sel.bytes)));
+        firmware::write_cpio(&sel, Path::new(&full))?;
+        let esp_rel = dir.strip_prefix("/boot").unwrap_or(dir);
+        Ok(Some(format!("{esp_rel}/wired-fw.cpio")))
+    }
+
+    fn bootloader(&self, disk: &Disk, parts: &Parts, fw: Option<&str>) -> R {
         let cfg = self.cfg;
         let boot = format!("{TARGET}/boot");
         self.copy(&format!("{WIRED_LIB}/vmlinuz"), &format!("{boot}/vmlinuz-wired"), 0o644)?;
@@ -815,25 +1001,7 @@ impl Installer<'_> {
                 0o644,
             )?;
         }
-        // "ro": runit's core services fsck the root fs, then remount it rw via fstab
-        let root = format!("root=PARTUUID={} ro rootwait", parts.root_partuuid);
-        let conf = format!(
-            "# Limine config — see https://github.com/limine-bootloader/limine/blob/trunk/CONFIG.md\n\
-             timeout: 3\n\
-             interface_branding: Wired Linux\n\
-             interface_branding_colour: 5\n\
-             \n\
-             /Wired Linux\n\
-             \x20   protocol: linux\n\
-             \x20   path: boot():/vmlinuz-wired\n\
-             \x20   cmdline: {root} {}\n\
-             \n\
-             /Wired Linux (verbose boot)\n\
-             \x20   protocol: linux\n\
-             \x20   path: boot():/vmlinuz-wired\n\
-             \x20   cmdline: {root}\n",
-            cfg.kernel_params.trim()
-        );
+        let conf = limine_conf(3, "/vmlinuz-wired", fw, &parts.root_partuuid, &cfg.kernel_params);
         self.write("/boot/limine/limine.conf", &conf)?;
         if let (true, Some(idx)) = (cfg.boot.bios(), parts.bios_index) {
             self.sh("sync", &[])?;
@@ -847,6 +1015,8 @@ impl Installer<'_> {
         let host = &cfg.hostname;
         self.write("/etc/hostname", &format!("{host}\n"))?;
         self.write("/etc/hosts", &format!("127.0.0.1 localhost\n127.0.1.1 {host}\n::1 localhost\n"))?;
+        // login banner: agetty expands \r (kernel), \n (hostname), \l (tty)
+        self.write("/etc/issue", "Wired Linux \\r (\\n) (\\l)\n\n")?;
 
         // fstab
         let mut fstab = String::from(
@@ -877,7 +1047,7 @@ impl Installer<'_> {
         self.append(
             "/etc/rc.conf",
             &format!(
-                "\n# --- set by wired-install ---\nKEYMAP=\"{}\"\nHARDWARECLOCK=\"UTC\"\n",
+                "\n# --- set by wired-install ---\nKEYMAP=\"{}\"\nFONT=\"ter-v16n\"\nHARDWARECLOCK=\"UTC\"\n",
                 void_keymap(&cfg.keymap)
             ),
         )?;
@@ -898,21 +1068,15 @@ impl Installer<'_> {
 
         // runit services
         if self.exists("/etc/sv") {
-            let mut services = vec!["dhcpcd".to_string(), "agetty-tty1".into(), "agetty-tty2".into(), "agetty-tty3".into()];
+            // full desktops bring NetworkManager (enabled in desktop_setup); two DHCP clients would fight
+            let net = if cfg.desktop.network_manager() { None } else { Some("dhcpcd".to_string()) };
+            let mut services: Vec<String> = net.into_iter().collect();
+            services.extend(["agetty-tty1".into(), "agetty-tty2".into(), "agetty-tty3".into()]);
             if cfg.kernel_params.contains("console=ttyS0") {
                 services.push("agetty-ttyS0".into());
             }
             for s in services {
-                if !self.exists(&format!("/etc/sv/{s}")) {
-                    self.log(format!("  service {s} not available, skipping"));
-                    continue;
-                }
-                let link = format!("{TARGET}/etc/runit/runsvdir/default/{s}");
-                if Path::new(&link).symlink_metadata().is_err() {
-                    fs::create_dir_all(format!("{TARGET}/etc/runit/runsvdir/default")).ok();
-                    self.log(format!("  enable service {s}"));
-                    symlink(format!("/etc/sv/{s}"), &link).map_err(|e| e.to_string())?;
-                }
+                self.enable_service(&s)?;
             }
         }
 
@@ -931,7 +1095,10 @@ impl Installer<'_> {
             .unwrap_or_else(|| "unknown".into());
         self.write(
             "/etc/wired-release",
-            &format!("NAME=\"Wired Linux\"\nVERSION_ID={version}\nBASE=\"Void Linux (glibc)\"\n"),
+            &format!(
+                "NAME=\"Wired Linux\"\nVERSION_ID={version}\nBASE=\"Void Linux (glibc)\"\nDESKTOP=\"{}\"\n",
+                if cfg.desktop.graphical() { cfg.desktop.label() } else { "" }
+            ),
         )?;
         self.write(
             "/etc/profile.d/wired.sh",
@@ -941,6 +1108,101 @@ impl Installer<'_> {
              \x20   /usr/local/bin/fetch\n\
              fi\n",
         )?;
+        Ok(())
+    }
+
+    /// runit: link /etc/sv/<name> into the default runlevel.
+    fn enable_service(&self, s: &str) -> R {
+        if !self.exists(&format!("/etc/sv/{s}")) {
+            self.log(format!("  service {s} not available, skipping"));
+            return Ok(());
+        }
+        let link = format!("{TARGET}/etc/runit/runsvdir/default/{s}");
+        if Path::new(&link).symlink_metadata().is_err() {
+            fs::create_dir_all(format!("{TARGET}/etc/runit/runsvdir/default")).ok();
+            self.log(format!("  enable service {s}"));
+            symlink(format!("/etc/sv/{s}"), &link).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// `link` (inside the new system) -> `target` (absolute path in the new system).
+    fn link(&self, target: &str, link: &str) -> R {
+        if !self.exists(target) {
+            self.log(format!("  {target} not found, skipping {link}"));
+            return Ok(());
+        }
+        let full = format!("{TARGET}{link}");
+        if let Some(parent) = Path::new(&full).parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let _ = fs::remove_file(&full);
+        self.log(format!("  link {link} -> {target}"));
+        symlink(target, &full).map_err(|e| format!("{link}: {e}"))
+    }
+
+    /// Services and config for the chosen desktop (the packages are already in).
+    fn desktop_setup(&self) -> R {
+        let d = self.cfg.desktop;
+        if !d.graphical() {
+            return Ok(());
+        }
+        self.log(format!("  setting up {}", d.label()));
+        // seat/session management: elogind (started next to dbus, polkit is dbus-activated)
+        self.enable_service("dbus")?;
+        self.enable_service("elogind")?;
+        if d.network_manager() {
+            self.enable_service("NetworkManager")?;
+        }
+
+        // PipeWire as the sound server: session manager + PulseAudio replacement + ALSA plugin
+        self.link("/usr/share/examples/wireplumber/10-wireplumber.conf", "/etc/pipewire/pipewire.conf.d/10-wireplumber.conf")?;
+        self.link("/usr/share/examples/pipewire/20-pipewire-pulse.conf", "/etc/pipewire/pipewire.conf.d/20-pipewire-pulse.conf")?;
+        self.link("/usr/share/alsa/alsa.conf.d/50-pipewire.conf", "/etc/alsa/conf.d/50-pipewire.conf")?;
+        self.link("/usr/share/alsa/alsa.conf.d/99-pipewire-default.conf", "/etc/alsa/conf.d/99-pipewire-default.conf")?;
+        // GNOME, Plasma and Xfce run XDG autostart entries; Sway and labwc get their own line
+        self.link("/usr/share/applications/pipewire.desktop", "/etc/xdg/autostart/pipewire.desktop")?;
+
+        match d {
+            Desktop::Sway | Desktop::Labwc => {
+                let (session, name) = if d == Desktop::Sway { ("sway", "Sway") } else { ("labwc", "labwc") };
+                self.write(
+                    "/etc/greetd/config.toml",
+                    &format!(
+                        "# greetd — written by wired-install. tuigreet asks for user + password,\n\
+                         # then starts {name} in its own D-Bus session.\n\
+                         [terminal]\n\
+                         vt = 7\n\
+                         \n\
+                         [default_session]\n\
+                         command = \"tuigreet --time --asterisks --greeting 'Wired Linux' --cmd 'dbus-run-session {session}'\"\n\
+                         user = \"_greeter\"\n"
+                    ),
+                )?;
+                if d == Desktop::Sway {
+                    // Void's /etc/sway/config ends with: include /etc/sway/config.d/*
+                    self.write(
+                        "/etc/sway/config.d/50-wired.conf",
+                        "# Wired Linux: audio + notifications\n\
+                         exec pipewire\n\
+                         exec mako\n",
+                    )?;
+                } else {
+                    // system-wide fallback; a ~/.config/labwc/autostart replaces it
+                    self.write(
+                        "/etc/xdg/labwc/autostart",
+                        "# Wired Linux: audio, notifications, wallpaper colour\n\
+                         pipewire >/dev/null 2>&1 &\n\
+                         mako >/dev/null 2>&1 &\n\
+                         swaybg -c '#1a1024' >/dev/null 2>&1 &\n",
+                    )?;
+                }
+            }
+            _ => {}
+        }
+        if let Some(dm) = d.display_manager() {
+            self.enable_service(dm)?;
+        }
         Ok(())
     }
 
@@ -1091,6 +1353,36 @@ struct Parts {
     swap: Option<String>,
     root: String,
     root_partuuid: String,
+}
+
+/// limine.conf for Wired: normal, verbose and safe-graphics entries.
+/// "ro": runit's core services fsck the root fs, then remount it rw via fstab.
+fn limine_conf(timeout: u32, kernel: &str, fw: Option<&str>, root_partuuid: &str, params: &str) -> String {
+    let root = format!("root=PARTUUID={root_partuuid} ro rootwait");
+    let params = params.trim();
+    let module = fw.map(|f| format!("    module_path: boot():{f}\n")).unwrap_or_default();
+    let mut conf = format!(
+        "# Limine config — see https://github.com/limine-bootloader/limine/blob/trunk/CONFIG.md\n\
+         timeout: {timeout}\n\
+         interface_branding: Wired Linux\n\
+         interface_branding_colour: 5\n"
+    );
+    let entries = [
+        ("Wired Linux", format!("{root} {params}")),
+        ("Wired Linux (verbose boot)", root.clone()),
+        ("Wired Linux (safe graphics: nomodeset)", format!("{root} {params} nomodeset").split_whitespace().collect::<Vec<_>>().join(" ")),
+    ];
+    for (title, cmdline) in entries {
+        conf += &format!(
+            "\n/{title}\n    protocol: linux\n    path: boot():{kernel}\n{module}    cmdline: {}\n",
+            cmdline.trim()
+        );
+    }
+    if fw.is_some() {
+        conf += "\n# wired-fw.cpio: GPU firmware for the built-in amdgpu driver (no /init inside,\n\
+                 # so the kernel still mounts root= itself). Made by wired-install.\n";
+    }
+    conf
 }
 
 fn read_at(dev: &str, off: u64, len: usize) -> R<Vec<u8>> {

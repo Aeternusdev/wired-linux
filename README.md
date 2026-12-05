@@ -2,8 +2,9 @@
 
 A small Linux distro: mainline Linux (straight from Linus Torvalds' tree, compiled from source)
 on top of a **Void Linux (glibc)** base. The ISO boots into a BusyBox live root shell, Arch-style;
-`wired-install` installs Void's `base-system` with xbps, Wired's kernel and the Limine bootloader,
-and `w` gives you pacman-style package management (`w -Syu`).
+`wired-install` installs Void's `base-system` with xbps, Wired's kernel, the Limine bootloader and,
+if you want one, a desktop (GNOME, KDE Plasma, Xfce, Sway or labwc), and `w` gives you
+pacman-style package management (`w -Syu`). AMD GPUs get the full `amdgpu` driver from boot.
 
 Boots on BIOS and UEFI, from a CD or a USB stick (hybrid ISO).
 
@@ -13,16 +14,18 @@ Boots on BIOS and UEFI, from a CD or a USB stick (hybrid ISO).
 sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
                  xorriso grub-pc-bin grub-efi-amd64-bin grub-common mtools \
                  busybox-static cpio fakeroot kbd console-data tzdata \
-                 cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates
+                 cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates zstd
 # plus Rust: https://rustup.rs
 
-./build.sh            # -> out/wired-linux-0.5.0.iso
+./build.sh            # -> out/wired-linux-0.6.0.iso
 ./build.sh run        # build + boot in QEMU (KVM=1 ./build.sh run for speed)
 KERNEL=7.4 ./build.sh # any tag from github.com/torvalds/linux
+LINUX_FIRMWARE=20261110 ./build.sh   # pin a linux-firmware tag (default: latest)
 ```
 
 The first build clones and compiles the kernel (~20–40 min depending on your CPU), Limine,
-e2fsprogs and a static xbps (with a minimal libarchive). Everything is cached, so later builds
+e2fsprogs and a static xbps (with a minimal libarchive), and fetches the `amdgpu/` firmware from
+linux-firmware (a sparse clone of just that folder). Everything is cached, so later builds
 only redo what changed. The installer needs internet access (it downloads Void packages).
 
 ## Try it in QEMU (with a disk to install to)
@@ -30,17 +33,22 @@ only redo what changed. The installer needs internet access (it downloads Void p
 ```sh
 truncate -s 8G disk.img
 # UEFI (needs the ovmf package); drop -bios ... for BIOS
-qemu-system-x86_64 -enable-kvm -m 1G -bios /usr/share/ovmf/OVMF.fd \
-    -cdrom out/wired-linux-0.5.0.iso -drive file=disk.img,format=raw
+qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd \
+    -cdrom out/wired-linux-0.6.0.iso -drive file=disk.img,format=raw
 # in the live shell:  wired-install
 # then boot the installed system without the ISO:
-qemu-system-x86_64 -enable-kvm -m 1G -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
+qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
 ```
+
+Console-only installs are happy with `-m 1G` and an 8 GB disk; for GNOME or KDE give it 4G of RAM
+and a 20 GB disk (`truncate -s 20G disk.img`). Add `-device virtio-vga-gl -display gtk,gl=on` for
+3D acceleration in the VM (virgl), and `-device qemu-xhci -device usb-tablet` for a mouse that
+follows your host pointer (the default PS/2 mouse only moves after Ctrl+Alt+G grabs it).
 
 ## Flash to a USB stick
 
 ```sh
-sudo dd if=out/wired-linux-0.5.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=out/wired-linux-0.6.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 (or just drop the .iso on a Ventoy stick)
 
@@ -57,6 +65,7 @@ A Rust TUI (ratatui). Everything is editable from one settings screen:
 | EFI partition size | 512 MiB |
 | Swap size | none |
 | Mirror | `repo-fastly.voidlinux.org` (+ other tier-1 mirrors, or a custom URL) |
+| Desktop | GNOME (or KDE Plasma, Xfce, Sway, labwc, none) |
 | Extra packages | none (e.g. `nvim git htop`) |
 | Hostname | `wired` |
 | Timezone | UTC |
@@ -64,6 +73,22 @@ A Rust TUI (ratatui). Everything is editable from one settings screen:
 | Root password | required |
 | User account | optional, joins `wheel` (sudo), `audio`, `video`, `input`... |
 | Kernel parameters | `quiet loglevel=3` |
+
+### Desktops
+
+| Choice | Session | Login screen | Network | Min. root |
+|---|---|---|---|---|
+| **GNOME** (default) | Wayland | GDM | NetworkManager | 12 GiB |
+| KDE Plasma | Wayland | SDDM | NetworkManager | 12 GiB |
+| Xfce | X11 | LightDM | NetworkManager + applet | 8 GiB |
+| Sway | Wayland (tiling) | greetd + tuigreet | dhcpcd | 6 GiB |
+| labwc | Wayland (stacking) | greetd + tuigreet | dhcpcd | 6 GiB |
+| None | console | agetty | dhcpcd | 4 GiB |
+
+Every desktop also gets dbus + elogind + polkit, Mesa (radeonsi/RADV, llvmpipe, virgl), and
+PipeWire as the sound server (WirePlumber, PulseAudio and ALSA compatibility), started through
+XDG autostart, `/etc/sway/config.d/50-wired.conf` or `/etc/xdg/labwc/autostart`. It's installed
+in a second xbps run after the base system, so a failure there is easy to tell apart.
 
 ### Install modes
 
@@ -86,15 +111,36 @@ What it does (erase mode):
 1. GPT: BIOS boot 1 MiB + ESP FAT32 (`/boot`) + optional swap + ext4 root
 2. `xbps-install -S -r /mnt base-system <extras>` from the chosen Void mirror. Void's own kernel,
    dracut and most firmware are blocked with `ignorepkg` in `/etc/xbps.d/10-wired-ignore.conf`
-3. **Limine** (UEFI fallback path `EFI/BOOT/BOOTX64.EFI` + BIOS stages) booting `vmlinuz-wired`
-4. Void-style config: `/etc/fstab` (UUIDs), hostname, `/etc/localtime`, `KEYMAP` in `/etc/rc.conf`,
+3. The desktop's packages, in their own `xbps-install` run
+4. **Limine** (UEFI fallback path `EFI/BOOT/BOOTX64.EFI` + BIOS stages) booting `vmlinuz-wired`,
+   plus `wired-fw.cpio` with the GPU's firmware when there's an AMD card
+5. Void-style config: `/etc/fstab` (UUIDs), hostname, `/etc/localtime`, `KEYMAP` in `/etc/rc.conf`,
    locale in `/etc/locale.conf` + `/etc/default/libc-locales`, runit services (`dhcpcd`, gettys),
-   `%wheel` in sudoers
-5. Users (SHA-512 passwords), then `xbps-reconfigure -fa` inside the new system
-6. Wired bits: `w` and `fetch` in `/usr/local/bin`, `/etc/wired-release`
+   `%wheel` in sudoers; the desktop's services (display manager, dbus, elogind, NetworkManager)
+6. Users (SHA-512 passwords), then `xbps-reconfigure -fa` inside the new system
+7. Wired bits: `w` and `fetch` in `/usr/local/bin`, `/etc/wired-release`
 
-The installed system has **no initramfs**: every driver is built into the kernel, which mounts
-the root partition itself via `root=PARTUUID=...`.
+The installed system has **no real initramfs**: every driver is built into the kernel, which mounts
+the root partition itself via `root=PARTUUID=...`. The one exception is GPU firmware, see below.
+Limine's menu also has a *safe graphics (nomodeset)* entry, which falls back to the firmware
+framebuffer if the GPU driver ever misbehaves.
+
+### AMD GPUs and firmware
+
+`amdgpu` is built into the kernel (GCN 1 / HD 7000 up to the newest RDNA, so it covers an RX 550 as
+well as an RX 9070). A built-in driver starts before the root partition is mounted, so it can't load
+its firmware from `/lib/firmware` there. Instead:
+
+- **Live ISO**: the whole `amdgpu/` firmware set (zstd-compressed, ~30 MB) is inside the live
+  initramfs, so any AMD card works right away.
+- **Installed system**: `wired-install` writes `wired-fw.cpio` next to the kernel on the ESP with
+  only the blobs your GPU actually loaded in the live session (it can tell by their access time;
+  usually a few MB). Limine passes it as the initramfs. It has no `/init`, so the kernel just
+  unpacks it, `amdgpu` takes its firmware, and boot goes on to `root=` as before. If no blob looks
+  used (you booted the live ISO with `nomodeset`, say), it takes the whole set instead.
+
+Swapped the graphics card for a different one? Boot the *safe graphics* entry for now; rebuilding
+`wired-fw.cpio` from the installed system is planned for a later version.
 
 ## w (package manager)
 
@@ -111,13 +157,39 @@ w -Qdtq | w -Rns -   # drop orphans      w --print -Syu # show the xbps commands
 It's in the live ISO and installed to `/usr/local/bin/w` (Void's `procps-ng` already owns
 `/usr/bin/w`, the "who is logged in" tool; `who` still does that job).
 
+## Wired repository
+
+Wired has its own signed xbps repository next to Void's, for Wired's packages (kernel,
+`wired-install`, `w`, artwork...). It's set up in `repo/`:
+
+| File | What it is |
+|---|---|
+| `repo/wired.conf` | the repository URL (the folder holding `x86_64-repodata`) and who signed it |
+| `repo/wired-repo.pub.pem` | the **public** half of the signing key (safe to commit) |
+
+Export the public key from the private one you sign with (`xbps-rindex --sign --privkey ...`):
+
+```sh
+openssl rsa -in /path/to/your-private-key.pem -pubout -out repo/wired-repo.pub.pem
+```
+
+With both files present, `build.sh` puts the key in the ISO's `/var/db/xbps/keys/` in xbps' own
+format (named after its fingerprint, so xbps never asks "import this key?") and `wired-install`
+enables the repository in `/etc/xbps.d/20-wired-repo.conf`. It's listed after Void's mirror, so it
+adds packages without shadowing Void's. An empty or unreachable repository only prints a warning.
+Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` keeps every other
+`.pem` (your private key) out of git.
+
 ## Layout
 
 | Path | What it does |
 |---|---|
 | `build.sh` | compiles the kernel and tools, builds the rootfs, packs the initramfs, makes the ISO |
 | `kernel/wired.config` | kernel options on top of `x86_64_defconfig` (everything built in) |
+| `installer/src/firmware.rs` | picks the GPU firmware and writes `wired-fw.cpio` |
 | `installer/` | `wired-install` source (Rust) |
+| `repo/` | Wired's package repository: URL + public signing key |
+| `vm.sh` | test VM: `./vm.sh new` (fresh disk + ISO), `./vm.sh` (boot the install) |
 | `w/` | `w`, the pacman-style package manager front-end for xbps (Rust) |
 | `overlay/` | copied as-is on top of the root filesystem — edit this to customize |
 | `overlay/etc/init.d/rcS` | boot script: mounts, fstab, keymap, hotplug (mdev), DHCP |
@@ -130,9 +202,12 @@ For a menu: `make -C kernel-src/linux-7.3 menuconfig`.
 
 ## What's in it
 
+- Graphics: amdgpu (AMD), bochs/virtio-gpu (QEMU), simpledrm (any GPU, firmware framebuffer)
+- Sound: HD-audio (Realtek and other onboard codecs, HDMI/DP audio), USB audio
 - Networking: DHCP on every wired NIC (e1000/e1000e, r8169, 8139too, virtio)
 - Storage: SATA (AHCI), NVMe, USB sticks; ext4, btrfs, vfat, exFAT, NTFS (ntfs3), ISO9660
 - ~300 BusyBox tools: vi, top, ip, ping, wget, fdisk, mount, tar, httpd, telnet...
-- Installed system: Void's base (runit, glibc, bash, eudev, dhcpcd, sudo...) + anything from
-  Void's repositories through `w`
-- No Wi-Fi yet (Wired's kernel has no Wi-Fi drivers and firmware is ignored), no GUI by default
+- Installed system: Void's base (runit, glibc, bash, eudev, dhcpcd, sudo...), your desktop of
+  choice + anything from Void's repositories through `w`
+- No Wi-Fi yet (Wired's kernel has no Wi-Fi drivers and firmware is ignored). Intel and NVIDIA
+  GPUs run on simpledrm for now (no 3D acceleration)

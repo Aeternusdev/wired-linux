@@ -5,3 +5,7 @@
 /dl/
 /installer/target/
 *.img
+
+# private keys never go in git; the repo public key does
+*.pem
+!repo/wired-repo.pub.pem

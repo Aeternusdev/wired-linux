@@ -16,8 +16,29 @@ mem_total=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo)
 mem_avail=$(awk '/MemAvailable/ {printf "%d", $2/1024}' /proc/meminfo)
 mem_used=$((mem_total - mem_avail))
 ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4; exit}')
+if [ -z "$ip" ]; then
+    # a cable is plugged in (carrier) but DHCP hasn't answered yet
+    for c in /sys/class/net/*/carrier; do
+        case "$c" in */lo/*) continue ;; esac
+        [ "$(cat "$c" 2>/dev/null)" = 1 ] && ip="connecting..." && break
+    done
+fi
 shell=$(basename "${SHELL:-/bin/sh}")
 if [ -d /sys/firmware/efi ]; then boot=UEFI; else boot=BIOS; fi
+# GPU: the DRM driver bound to each card (amdgpu, simpledrm = firmware framebuffer...)
+gpu=
+for c in /sys/class/drm/card[0-9]*; do
+    [ -e "$c/device/driver" ] || continue
+    case "$c" in *-*) continue ;; esac            # card0-HDMI-A-1 etc. are outputs
+    d=$(basename "$(readlink "$c/device/driver")")
+    # virtio GPUs: the PCI device is bound to virtio-pci, the real driver sits one level down
+    if [ "$d" = virtio-pci ]; then
+        for v in "$c"/device/virtio*/driver; do [ -e "$v" ] && d=$(basename "$(readlink "$v")"); done
+    fi
+    id=$(printf '%s:%s' "$(cat "$c/device/vendor" 2>/dev/null)" "$(cat "$c/device/device" 2>/dev/null)" | sed 's/0x//g')
+    [ "$id" = ":" ] && id=
+    gpu="${gpu:+$gpu, }$d${id:+ ($id)}"
+done
 
 printf "\n"
 printf "${M}  ██╗    ██╗${D}   ${C}%s${D}@${C}%s${D}\n" "$(whoami)" "$(hostname)"
@@ -29,5 +50,7 @@ printf "${M}   ╚══╝╚══╝ ${D}   ${M}Boot${D}    %s\n" "$boot"
 printf "               ${M}Shell${D}   %s\n" "$shell"
 printf "               ${M}CPU${D}     %s (%s)\n" "${cpu:-unknown}" "$cores"
 printf "               ${M}Memory${D}  %s MiB / %s MiB\n" "$mem_used" "$mem_total"
+printf "               ${M}GPU${D}     %s\n" "${gpu:-none}"
+[ -n "$DESKTOP" ] && printf "               ${M}Desktop${D} %s\n" "$DESKTOP"
 printf "               ${M}IP${D}      %s\n" "${ip:-no network}"
 printf "\n"

@@ -3,6 +3,8 @@
 #
 #   kernel  : mainline Linux from Linus Torvalds' tree, compiled from source
 #             (x86_64_defconfig + kernel/wired.config, everything built in)
+#   firmware: amdgpu blobs from linux-firmware, zstd-compressed, in the initramfs
+#             (amdgpu is built in, so it can't wait for the root fs)
 #   userland: BusyBox (static)
 #   init    : BusyBox init + overlay/etc/init.d/rcS
 #   boot    : GRUB via grub-mkrescue (hybrid ISO: works as CD or USB stick)
@@ -14,12 +16,13 @@
 #                    xorriso grub-pc-bin grub-efi-amd64-bin grub-common mtools \
 #                    busybox-static cpio fakeroot kbd console-data tzdata \
 #                    cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev \
-#                    ca-certificates
+#                    ca-certificates zstd
 #   + Rust (https://rustup.rs)
 #
 # Usage: ./build.sh          -> out/wired-linux-<version>.iso
 #        ./build.sh run      -> build, then boot it in QEMU
 #        KERNEL=7.4 ./build.sh   (any tag from github.com/torvalds/linux)
+#        LINUX_FIRMWARE=20261110 ./build.sh   (a linux-firmware tag; default: latest)
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
@@ -32,7 +35,7 @@ KSRC="$ROOT/kernel-src/linux-$KERNEL"
 
 log() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
 
-for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config; do
+for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd; do
     command -v "$tool" >/dev/null || { echo "missing: $tool (see requirements at top of build.sh)"; exit 1; }
 done
 [ -d /usr/lib/grub/i386-pc ]     || { echo "missing: grub-pc-bin (BIOS boot)"; exit 1; }
@@ -44,6 +47,7 @@ LIMINE=11.4.1
 E2FSPROGS=1.47.4
 XBPS=0.60.7
 LIBARCHIVE=3.8.11
+LINUX_FIRMWARE=${LINUX_FIRMWARE:-}
 CACHE="$ROOT/cache"
 
 # ---------------------------------------------------------------- kernel ---
@@ -139,6 +143,50 @@ if [ ! -d "$CACHE/void-keys" ]; then
     cp "$CACHE"/void-packages/common/repo-keys/*.plist "$CACHE/void-keys/"
 fi
 
+if [ ! -f "$CACHE/fw/LICENSE.amdgpu" ]; then
+    # Only amdgpu/ is checked out (blobless sparse clone). The blobs are zstd-compressed
+    # like distros ship them (CONFIG_FW_LOADER_COMPRESS_ZSTD): ~30 MB instead of ~90 MB
+    # of RAM in the live system.
+    log "Fetching AMD GPU firmware (linux-firmware ${LINUX_FIRMWARE:-latest})"
+    # GitLab is upstream and supports partial clones; git.kernel.org ignores --filter and
+    # streams the whole repo (which can die halfway), so it's only the fallback.
+    LF="$CACHE/linux-firmware"
+    rm -rf "$CACHE/fw"
+    fetched=
+    # a checkout from an earlier, interrupted run is reused
+    [ -n "$(ls -A "$LF/amdgpu" 2>/dev/null)" ] && fetched=1
+    [ -n "$fetched" ] || for url in https://gitlab.com/kernel-firmware/linux-firmware.git \
+               https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git; do
+        for try in 1 2; do
+            rm -rf "$LF"
+            if git clone --depth 1 ${LINUX_FIRMWARE:+--branch "$LINUX_FIRMWARE"} --filter=blob:none \
+                    --sparse "$url" "$LF" && git -C "$LF" sparse-checkout set amdgpu; then
+                fetched=1
+                break 2
+            fi
+            log "linux-firmware: attempt $try from ${url#https://} failed"
+        done
+    done
+    [ -n "$fetched" ] || { echo "couldn't download linux-firmware (amdgpu/); check your connection and rerun"; exit 1; }
+    mkdir -p "$CACHE/fw/amdgpu"
+    find "$LF/amdgpu" -maxdepth 1 -type f -print0 |
+        xargs -0 zstd -q --check --output-dir-flat "$CACHE/fw/amdgpu"
+    # WHENCE "Link:" lines are symlinks made at install time. Wired copies them instead:
+    # wired-install picks the blobs a GPU used by their atime, and through a symlink only
+    # the target's atime changes, so the name the kernel asked for would be missed.
+    sed -n 's|^Link: amdgpu/\([^ ]*\) -> \(.*\)$|\1 \2|p' "$LF/WHENCE" | while read -r name target; do
+        src=$(cd "$LF/amdgpu" && realpath -m "$target")
+        case "$src" in "$LF/amdgpu/"*) ;; *) continue ;; esac
+        if [ -f "$CACHE/fw/amdgpu/${src##*/}.zst" ]; then
+            cp "$CACHE/fw/amdgpu/${src##*/}.zst" "$CACHE/fw/amdgpu/$name.zst"
+        fi
+    done
+    # newer linux-firmware keeps the licenses in LICENSES/ (outside the sparse checkout)
+    git -C "$LF" show HEAD:LICENSES/LICENSE.amdgpu > "$CACHE/fw/LICENSE.amdgpu.tmp" 2>/dev/null ||
+        git -C "$LF" show HEAD:LICENSE.amdgpu > "$CACHE/fw/LICENSE.amdgpu.tmp"
+    mv "$CACHE/fw/LICENSE.amdgpu.tmp" "$CACHE/fw/LICENSE.amdgpu"
+fi
+
 if [ ! -d "$CACHE/keymaps" ]; then
     log "Compiling keyboard layouts"
     mkdir -p "$CACHE/keymaps"
@@ -184,10 +232,47 @@ done
 # Void's repository signing keys (xbps won't trust unknown keys non-interactively)
 install -d "$R/var/db/xbps/keys"
 install -m644 "$CACHE"/void-keys/*.plist "$R/var/db/xbps/keys/"
+# Wired's own repository: its public key in xbps' format (the file name is the key's MD5
+# fingerprint, computed like xbps does: over the ssh-rsa encoding) + the URL for wired-install
+if [ -f repo/wired-repo.pub.pem ]; then
+    for tool in openssl ssh-keygen base64; do
+        command -v "$tool" >/dev/null || { echo "missing: $tool (needed for repo/wired-repo.pub.pem)"; exit 1; }
+    done
+    ( . repo/wired.conf
+      [ -n "${URL:-}" ] || { echo "repo/wired.conf: URL is empty"; exit 1; }
+      fp=$(ssh-keygen -i -m PKCS8 -f repo/wired-repo.pub.pem | ssh-keygen -l -E md5 -f - | awk '{print $2}')
+      fp=${fp#MD5:}
+      bits=$(openssl pkey -pubin -in repo/wired-repo.pub.pem -noout -text | sed -n 's/.*(\([0-9]*\) bit).*/\1/p')
+      who=$(printf '%s' "${SIGNED_BY:-Wired Linux}" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+      cat > "$R/var/db/xbps/keys/$fp.plist" <<EOK
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>public-key</key>
+	<data>$(base64 -w0 repo/wired-repo.pub.pem)</data>
+	<key>public-key-size</key>
+	<integer>${bits:-4096}</integer>
+	<key>signature-by</key>
+	<string>$who</string>
+</dict>
+</plist>
+EOK
+      printf 'URL=%s\n' "${URL%/}" > "$R/etc/wired-repo.conf"
+      log "Wired repository: ${URL%/} (key $fp)"
+    )
+else
+    log "No repo/wired-repo.pub.pem: the Wired repository stays disabled (see README)"
+fi
 # CA bundle for HTTPS mirrors: only the Mozilla set, never the build machine's local CAs
 mkdir -p "$R/etc/ssl/certs"
 cat /usr/share/ca-certificates/mozilla/*.crt > "$R/etc/ssl/certs/ca-certificates.crt"
 install -Dm644 "$KSRC/arch/x86/boot/bzImage" "$R/usr/lib/wired/vmlinuz"
+# GPU firmware: the built-in amdgpu driver reads it from here at boot (the initramfs
+# is unpacked before drivers probe); wired-install copies what the GPU used
+mkdir -p "$R/lib/firmware"
+cp -r "$CACHE/fw/amdgpu" "$R/lib/firmware/"
+install -m644 "$CACHE/fw/LICENSE.amdgpu" "$R/lib/firmware/LICENSE.amdgpu"
 install -Dm644 "$CACHE/limine/BOOTX64.EFI"     "$R/usr/lib/wired/limine/BOOTX64.EFI"
 install -Dm644 "$CACHE/limine/limine-bios.sys" "$R/usr/lib/wired/limine/limine-bios.sys"
 mkdir -p "$R/usr/share/keymaps" "$R/usr/share/zoneinfo"
@@ -243,6 +328,7 @@ grub-mkrescue -o "$ISO" "$WORK/iso" -- -volid WIRED_LINUX 2>/dev/null
 log "Done: $ISO ($(du -h "$ISO" | cut -f1), kernel $KVER)"
 
 if [ "${1:-}" = run ]; then
-    exec qemu-system-x86_64 -m 512M -cdrom "$ISO" -nic user,model=e1000 \
+    exec qemu-system-x86_64 -m 1G -cdrom "$ISO" -nic user,model=e1000 \
+        -device qemu-xhci -device usb-tablet \
         ${KVM:+-enable-kvm} -serial mon:stdio
 fi

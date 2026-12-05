@@ -1,6 +1,7 @@
 //! wired-install — TUI installer for Wired Linux.
 
 mod efi;
+mod firmware;
 mod install;
 mod system;
 
@@ -16,7 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use install::{BootMode, Config, LOCALES, MIRRORS, Mode, Msg, STEPS, User};
+use install::{BootMode, Config, Desktop, LOCALES, MIRRORS, Mode, Msg, STEPS, User};
 use system::{Disk, DiskLayout, FreeRegion, PartInfo, fmt_mib, human};
 
 const ACCENT: Color = Color::Magenta;
@@ -37,6 +38,7 @@ enum Item {
     Esp,
     Swap,
     Mirror,
+    Desktop,
     Packages,
     Hostname,
     Timezone,
@@ -58,6 +60,7 @@ fn items(cfg: &Config) -> Vec<Item> {
     }
     v.extend([
         Item::Mirror,
+        Item::Desktop,
         Item::Packages,
         Item::Hostname,
         Item::Timezone,
@@ -84,6 +87,7 @@ impl Item {
             Item::Esp => "EFI partition size",
             Item::Swap => "Swap size",
             Item::Mirror => "Mirror",
+            Item::Desktop => "Desktop",
             Item::Packages => "Extra packages",
             Item::Hostname => "Hostname",
             Item::Timezone => "Timezone",
@@ -108,6 +112,7 @@ impl Item {
             Item::Esp => "FAT32 partition mounted at /boot. Holds the kernel and the Limine bootloader. Accepts 512, 512M, 1G...",
             Item::Swap => "Swap partition size. 0 disables swap. Accepts 0, 2G, 4096M...",
             Item::Mirror => "Where packages are downloaded from. Wired's base system comes from the Void Linux (glibc) repositories. Pick 'Custom URL' for anything else.",
+            Item::Desktop => "The graphical environment, with its login screen, PipeWire audio and Mesa graphics (GNOME, KDE and Xfce also get NetworkManager). Make yourself at home. 'None' keeps a console-only system.",
             Item::Packages => "Installed together with base-system, separated by spaces. Example: nvim git htop. Add more later with: w -S <pkg>",
             Item::Hostname => "The machine's name on the network.",
             Item::Timezone => "Sets /etc/localtime. The hardware clock is assumed to be in UTC.",
@@ -135,6 +140,7 @@ enum Target {
     Swap,
     Mirror,
     MirrorCustom,
+    Desktop,
     Packages,
     Locale,
     Hostname,
@@ -406,6 +412,10 @@ fn open_item(app: &mut App, item: Item) {
             let cur = MIRRORS.iter().position(|(u, _)| *u == cfg.mirror).map(|i| labels[i].clone());
             select("Package mirror", labels, cur.as_deref(), Target::Mirror)
         }
+        Item::Desktop => {
+            let labels = Desktop::ALL.iter().map(|d| d.long_label().to_string()).collect();
+            select("Desktop", labels, Some(cfg.desktop.long_label()), Target::Desktop)
+        }
         Item::Packages => input("Extra packages", "Package names, separated by spaces:", &cfg.packages, false, Target::Packages),
         Item::Locale => {
             let labels = LOCALES.iter().map(|s| s.to_string()).collect();
@@ -616,6 +626,7 @@ fn apply_select(app: &mut App, target: Target, idx: usize, value: String) {
                 app.popup = Some(input("Custom mirror", "Repository URL:", &app.cfg.mirror, false, Target::MirrorCustom));
             }
         }
+        Target::Desktop => app.cfg.desktop = Desktop::ALL[idx],
         Target::Locale => app.cfg.locale = value,
         Target::TzRegion => {
             if value == "UTC" {
@@ -812,6 +823,7 @@ fn value_of(cfg: &Config, item: Item) -> (String, bool) {
             let short = cfg.mirror.trim_start_matches("https://").trim_start_matches("http://");
             (short.split('/').next().unwrap_or(short).to_string(), true)
         }
+        Item::Desktop => (cfg.desktop.label().into(), true),
         Item::Packages => (if cfg.packages.is_empty() { "none".into() } else { cfg.packages.clone() }, true),
         Item::Locale => (cfg.locale.clone(), true),
         Item::Hostname => (cfg.hostname.clone(), true),
@@ -890,6 +902,11 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
             lines.push(Line::raw(""));
             lines.push(Line::styled("Bootloader: Limine", Style::new().fg(DIM)));
             lines.push(Line::styled("Base: Void Linux (glibc) + Wired kernel", Style::new().fg(DIM)));
+            let desktop = match app.cfg.desktop.display_manager() {
+                Some(dm) => format!("Desktop: {} ({dm})", app.cfg.desktop.label()),
+                None => "Desktop: none (console)".into(),
+            };
+            lines.push(Line::styled(desktop, Style::new().fg(DIM)));
             let fw = if system::is_uefi() { "UEFI" } else { "BIOS" };
             lines.push(Line::styled(format!("This PC booted in {fw} mode"), Style::new().fg(DIM)));
         }
@@ -930,12 +947,12 @@ fn shared_layout_lines(app: &App, lines: &mut Vec<Line<'static>>) {
         let what = if p.label.is_empty() { p.fs.clone() } else { format!("{} '{}'", p.fs, p.label) };
         rows.push((
             p.start_lba,
+            // the tag goes first: on narrow screens the end of the line gets clipped
             Line::from(vec![
                 Span::styled(format!("{:>2} ", p.index), Style::new().fg(DIM)),
-                Span::raw(format!("{:<20}", truncate(&what, 20))),
+                Span::styled(format!("{tag:<16}"), style),
                 Span::styled(format!("{:>10}", human(p.size())), Style::new().fg(ACCENT2)),
-                Span::raw("  "),
-                Span::styled(tag, style),
+                Span::raw(format!("  {what}")),
             ]),
         ));
     }
@@ -945,10 +962,9 @@ fn shared_layout_lines(app: &App, lines: &mut Vec<Line<'static>>) {
                 r.start_lba,
                 Line::from(vec![
                     Span::styled(" + ", Style::new().fg(Color::Yellow)),
-                    Span::raw(format!("{:<20}", "new ext4 'wired'")),
+                    Span::styled(format!("{:<16}", "NEW -> /"), Style::new().fg(Color::Yellow).bold()),
                     Span::styled(format!("{:>10}", human(r.size())), Style::new().fg(ACCENT2)),
-                    Span::raw("  "),
-                    Span::styled("NEW -> /", Style::new().fg(Color::Yellow).bold()),
+                    Span::raw("  ext4 'wired'"),
                 ]),
             ));
         }
@@ -957,9 +973,7 @@ fn shared_layout_lines(app: &App, lines: &mut Vec<Line<'static>>) {
     lines.extend(rows.into_iter().map(|(_, l)| l));
 }
 
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { s.chars().take(n - 1).collect::<String>() + "~" }
-}
+
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width.saturating_sub(2));
