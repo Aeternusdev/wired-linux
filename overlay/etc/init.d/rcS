@@ -5,6 +5,8 @@ export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 
 mount -t proc     proc     /proc
 mount -t sysfs    sysfs    /sys
+# UEFI variables (wired-install writes the firmware boot entry through these)
+[ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 mkdir -p /dev/pts /dev/shm
 mount -t devpts   devpts   /dev/pts

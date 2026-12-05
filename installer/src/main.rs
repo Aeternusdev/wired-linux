@@ -1,5 +1,6 @@
 //! wired-install — TUI installer for Wired Linux.
 
+mod efi;
 mod install;
 mod system;
 
@@ -15,8 +16,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use install::{BootMode, Config, LOCALES, MIRRORS, Msg, STEPS, User};
-use system::{Disk, fmt_mib, human};
+use install::{BootMode, Config, LOCALES, MIRRORS, Mode, Msg, STEPS, User};
+use system::{Disk, DiskLayout, FreeRegion, PartInfo, fmt_mib, human};
 
 const ACCENT: Color = Color::Magenta;
 const ACCENT2: Color = Color::Cyan;
@@ -28,6 +29,10 @@ const DIM: Color = Color::DarkGray;
 enum Item {
     Keymap,
     Disk,
+    Mode,
+    Space,
+    EspPart,
+    DefaultBoot,
     Boot,
     Esp,
     Swap,
@@ -43,29 +48,38 @@ enum Item {
     Abort,
 }
 
-const ITEMS: &[Item] = &[
-    Item::Keymap,
-    Item::Disk,
-    Item::Boot,
-    Item::Esp,
-    Item::Swap,
-    Item::Mirror,
-    Item::Packages,
-    Item::Hostname,
-    Item::Timezone,
-    Item::Locale,
-    Item::RootPw,
-    Item::User,
-    Item::Kernel,
-    Item::Install,
-    Item::Abort,
-];
+/// The settings shown depend on the install mode.
+fn items(cfg: &Config) -> Vec<Item> {
+    let mut v = vec![Item::Keymap, Item::Disk, Item::Mode];
+    if cfg.mode.shared() {
+        v.extend([Item::Space, Item::EspPart, Item::DefaultBoot]);
+    } else {
+        v.extend([Item::Boot, Item::Esp, Item::Swap]);
+    }
+    v.extend([
+        Item::Mirror,
+        Item::Packages,
+        Item::Hostname,
+        Item::Timezone,
+        Item::Locale,
+        Item::RootPw,
+        Item::User,
+        Item::Kernel,
+        Item::Install,
+        Item::Abort,
+    ]);
+    v
+}
 
 impl Item {
     fn title(self) -> &'static str {
         match self {
             Item::Keymap => "Keyboard layout",
             Item::Disk => "Disk",
+            Item::Mode => "Install mode",
+            Item::Space => "Install to",
+            Item::EspPart => "EFI partition",
+            Item::DefaultBoot => "Boot Wired first",
             Item::Boot => "Boot mode",
             Item::Esp => "EFI partition size",
             Item::Swap => "Swap size",
@@ -85,7 +99,11 @@ impl Item {
     fn help(self) -> &'static str {
         match self {
             Item::Keymap => "Console keyboard layout. It's applied right away, so you can type the passwords below with it.",
-            Item::Disk => "The disk Wired Linux will be installed on. EVERYTHING on it will be erased.",
+            Item::Disk => "The disk Wired Linux will be installed on. What happens to what's already on it depends on the install mode.",
+            Item::Mode => "Erase the disk, or share it with another system: install into free space (a new partition) or into an existing partition (formatted). Other partitions are left alone.",
+            Item::Space => "Where Wired's root (/) goes. Free space: a new ext4 partition fills the region. Existing partition: it gets FORMATTED as ext4.",
+            Item::EspPart => "The existing EFI system partition to share. It is NOT formatted: Wired only adds EFI/wired/ (Limine + kernel). Other systems' bootloaders stay as they are.",
+            Item::DefaultBoot => "Yes: the PC boots into Limine, whose menu lists Wired and the other systems it found. No: keep the current default; pick 'Wired Linux' in the firmware's boot menu (F8/F11/F12).",
             Item::Boot => "Which firmware the disk should boot on. UEFI + BIOS adds a 1 MiB BIOS boot partition and works on any PC.",
             Item::Esp => "FAT32 partition mounted at /boot. Holds the kernel and the Limine bootloader. Accepts 512, 512M, 1G...",
             Item::Swap => "Swap partition size. 0 disables swap. Accepts 0, 2G, 4096M...",
@@ -107,6 +125,11 @@ impl Item {
 enum Target {
     Keymap,
     Disk(Vec<Disk>),
+    Mode,
+    FreeRegion(Vec<FreeRegion>),
+    Partition(Vec<PartInfo>),
+    EspPart(Vec<PartInfo>),
+    DefaultBoot,
     Boot,
     Esp,
     Swap,
@@ -141,6 +164,8 @@ enum Phase {
 
 struct App {
     cfg: Config,
+    /// partitions + free space of the selected disk
+    layout: DiskLayout,
     menu: ListState,
     popup: Option<Popup>,
     phase: Phase,
@@ -167,6 +192,7 @@ fn main() -> io::Result<()> {
 
     let mut app = App {
         cfg: Config::default(),
+        layout: DiskLayout::default(),
         menu: ListState::default().with_selected(Some(0)),
         popup: None,
         phase: Phase::Menu,
@@ -174,7 +200,7 @@ fn main() -> io::Result<()> {
     };
     // preselect the only disk if there's exactly one
     if let [d] = system::disks().as_slice() {
-        app.cfg.disk = Some(d.clone());
+        set_disk(&mut app, Some(d.clone()));
     }
 
     let mut terminal = ratatui::init();
@@ -269,7 +295,8 @@ fn on_key(app: &mut App, k: KeyEvent) {
 }
 
 fn on_menu_key(app: &mut App, k: KeyEvent) {
-    let n = ITEMS.len();
+    let items = items(&app.cfg);
+    let n = items.len();
     let i = app.menu.selected().unwrap_or(0);
     match k.code {
         KeyCode::Up | KeyCode::Char('k') => app.menu.select(Some((i + n - 1) % n)),
@@ -278,7 +305,7 @@ fn on_menu_key(app: &mut App, k: KeyEvent) {
         KeyCode::End => app.menu.select(Some(n - 1)),
         KeyCode::Char('i') => open_item(app, Item::Install),
         KeyCode::Char('q') | KeyCode::Esc => app.quit = Some(Exit::Shell),
-        KeyCode::Enter | KeyCode::Char(' ') => open_item(app, ITEMS[i]),
+        KeyCode::Enter | KeyCode::Char(' ') => open_item(app, items[i.min(n - 1)]),
         _ => {}
     }
 }
@@ -312,6 +339,61 @@ fn open_item(app: &mut App, item: Item) {
                 select("Install to which disk?", labels, cur.as_deref(), Target::Disk(disks))
             }
         }
+        Item::Mode => {
+            let labels = Mode::ALL.iter().map(|m| m.long_label().to_string()).collect();
+            select("Install mode", labels, Some(cfg.mode.long_label()), Target::Mode)
+        }
+        Item::Space => {
+            if cfg.mode == Mode::FreeSpace {
+                let regions = app.layout.free.clone();
+                if regions.is_empty() {
+                    Popup::Message {
+                        title: "No free space".into(),
+                        lines: vec![
+                            "This disk has no unallocated region of 1 GiB or more.".into(),
+                            String::new(),
+                            "Shrink a partition first (e.g. GParted from another live USB),".into(),
+                            "or choose 'Use an existing partition'.".into(),
+                        ],
+                    }
+                } else {
+                    let labels = regions.iter().map(|r| r.describe()).collect();
+                    let cur = cfg.free.as_ref().map(|r| r.describe());
+                    select("Install into which free space?", labels, cur.as_deref(), Target::FreeRegion(regions))
+                }
+            } else {
+                let parts: Vec<PartInfo> = app.layout.parts.iter().filter(|p| !p.is_esp()).cloned().collect();
+                if parts.is_empty() {
+                    Popup::Message { title: "No partitions".into(), lines: vec!["No usable partition on this disk.".into()] }
+                } else {
+                    let labels = parts
+                        .iter()
+                        .map(|p| if p.looks_like_os_root() { format!("{}  << another system!", p.describe()) } else { p.describe() })
+                        .collect();
+                    let cur = cfg.root_part.as_ref().map(|p| p.describe());
+                    select("FORMAT which partition for Wired?", labels, cur.as_deref(), Target::Partition(parts))
+                }
+            }
+        }
+        Item::EspPart => {
+            let esps: Vec<PartInfo> = app.layout.esps().into_iter().cloned().collect();
+            if esps.is_empty() {
+                Popup::Message {
+                    title: "No EFI partition".into(),
+                    lines: vec!["This disk has no EFI system partition to share.".into()],
+                }
+            } else {
+                let labels = esps.iter().map(|p| p.describe()).collect();
+                let cur = cfg.esp_part.as_ref().map(|p| p.describe());
+                select("Share which EFI partition?", labels, cur.as_deref(), Target::EspPart(esps))
+            }
+        }
+        Item::DefaultBoot => select(
+            "Boot Wired first?",
+            vec!["Yes, Limine's menu comes first".into(), "No, keep the current default".into()],
+            None,
+            Target::DefaultBoot,
+        ),
         Item::Boot => {
             let labels = BootMode::ALL.iter().map(|b| b.long_label().to_string()).collect();
             select("Boot mode", labels, Some(cfg.boot.long_label()), Target::Boot)
@@ -356,13 +438,33 @@ fn open_item(app: &mut App, item: Item) {
                 Popup::Message { title: "Not ready".into(), lines }
             } else {
                 let d = cfg.disk.as_ref().unwrap();
-                input(
-                    "Erase disk?",
-                    &format!("ALL DATA on {} ({}, {}) will be lost. Type 'yes':", d.path, d.model, human(d.size)),
-                    "",
-                    false,
-                    Target::ConfirmErase,
-                )
+                let prompt = match cfg.mode {
+                    Mode::Erase => {
+                        let n = app.layout.parts.len();
+                        let what = if n > 0 {
+                            let list: Vec<String> = app
+                                .layout
+                                .parts
+                                .iter()
+                                .map(|p| if p.label.is_empty() { p.fs.clone() } else { format!("{} '{}'", p.fs, p.label) })
+                                .collect();
+                            format!(" Its {n} partition(s) ({}) will be destroyed.", list.join(", "))
+                        } else {
+                            String::new()
+                        };
+                        format!("ALL DATA on {} ({}, {}) will be lost.{what} Type 'yes':", d.path, d.model, human(d.size))
+                    }
+                    Mode::FreeSpace => format!(
+                        "A new partition will be created in free space on {}. Other partitions are kept. The firmware gets a 'Wired Linux' boot entry. Type 'yes':",
+                        d.path
+                    ),
+                    Mode::Existing => {
+                        let p = cfg.root_part.as_ref().unwrap();
+                        let warn = if p.looks_like_os_root() { " IT LOOKS LIKE ANOTHER SYSTEM'S ROOT!" } else { "" };
+                        format!("{} ({}, {}) will be FORMATTED.{warn} Other partitions are kept. Type 'yes':", p.path, p.fs, human(p.size()))
+                    }
+                };
+                input("Last check", &prompt, "", false, Target::ConfirmErase)
             }
         }
         Item::Abort => {
@@ -370,6 +472,34 @@ fn open_item(app: &mut App, item: Item) {
             return;
         }
     });
+}
+
+/// Select a disk: rescan its partitions and reset the per-disk choices.
+fn set_disk(app: &mut App, disk: Option<Disk>) {
+    app.layout = disk.as_ref().map(system::scan).unwrap_or_default();
+    app.cfg.disk = disk;
+    app.cfg.free = None;
+    app.cfg.root_part = None;
+    app.cfg.esp_part = None;
+    if app.cfg.mode.shared() && !app.layout.gpt {
+        app.cfg.mode = Mode::Erase;
+    }
+    autopick(app);
+}
+
+/// Obvious choices: the only ESP, the biggest free region.
+fn autopick(app: &mut App) {
+    if !app.cfg.mode.shared() {
+        return;
+    }
+    if app.cfg.esp_part.is_none() {
+        if let [esp] = app.layout.esps().as_slice() {
+            app.cfg.esp_part = Some((*esp).clone());
+        }
+    }
+    if app.cfg.mode == Mode::FreeSpace && app.cfg.free.is_none() {
+        app.cfg.free = app.layout.free.iter().max_by_key(|r| r.size_lba).cloned();
+    }
 }
 
 fn fmt_input(mib: u64) -> String {
@@ -458,7 +588,26 @@ fn apply_select(app: &mut App, target: Target, idx: usize, value: String) {
             system::apply_keymap(&value);
             app.cfg.keymap = value;
         }
-        Target::Disk(disks) => app.cfg.disk = disks.get(idx).cloned(),
+        Target::Disk(disks) => set_disk(app, disks.get(idx).cloned()),
+        Target::Mode => {
+            let mode = Mode::ALL[idx];
+            if mode.shared() && !app.layout.gpt {
+                app.popup = Some(Popup::Message {
+                    title: "Can't share this disk".into(),
+                    lines: vec![
+                        "This disk has no GPT partition table (it's blank or uses MBR).".into(),
+                        "Sharing needs GPT + UEFI. Use 'Erase the whole disk' instead.".into(),
+                    ],
+                });
+            } else {
+                app.cfg.mode = mode;
+                autopick(app);
+            }
+        }
+        Target::FreeRegion(regions) => app.cfg.free = regions.get(idx).cloned(),
+        Target::Partition(parts) => app.cfg.root_part = parts.get(idx).cloned(),
+        Target::EspPart(esps) => app.cfg.esp_part = esps.get(idx).cloned(),
+        Target::DefaultBoot => app.cfg.default_boot = idx == 0,
         Target::Boot => app.cfg.boot = BootMode::ALL[idx],
         Target::Mirror => {
             if idx < MIRRORS.len() {
@@ -640,6 +789,22 @@ fn value_of(cfg: &Config, item: Item) -> (String, bool) {
             Some(d) => (format!("{} ({})", d.path, human(d.size)), true),
             None => ("not set".into(), false),
         },
+        Item::Mode => (cfg.mode.label().into(), true),
+        Item::Space => match cfg.mode {
+            Mode::FreeSpace => match &cfg.free {
+                Some(r) => (format!("new partition, {}", human(r.size())), true),
+                None => ("not set".into(), false),
+            },
+            _ => match &cfg.root_part {
+                Some(p) => (format!("{} (format)", p.path), true),
+                None => ("not set".into(), false),
+            },
+        },
+        Item::EspPart => match &cfg.esp_part {
+            Some(p) => (format!("{} (keep)", p.path), true),
+            None => ("not set".into(), false),
+        },
+        Item::DefaultBoot => ((if cfg.default_boot { "yes" } else { "no" }).into(), true),
         Item::Boot => (cfg.boot.label().into(), true),
         Item::Esp => (fmt_mib(cfg.esp_mib), true),
         Item::Swap => (fmt_mib(cfg.swap_mib), true),
@@ -668,7 +833,11 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
     let [left, right] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
 
     let ready = app.cfg.problems().is_empty();
-    let items: Vec<ListItem> = ITEMS
+    let menu_items = items(&app.cfg);
+    if app.menu.selected().unwrap_or(0) >= menu_items.len() {
+        app.menu.select(Some(menu_items.len() - 1));
+    }
+    let items: Vec<ListItem> = menu_items
         .iter()
         .map(|&it| {
             let (val, set) = value_of(&app.cfg, it);
@@ -693,7 +862,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
     f.render_stateful_widget(list, left, &mut app.menu);
 
     let [help_area, plan_area] = Layout::vertical([Constraint::Length(6), Constraint::Min(4)]).areas(right);
-    let sel = ITEMS[app.menu.selected().unwrap_or(0)];
+    let sel = menu_items[app.menu.selected().unwrap_or(0)];
     f.render_widget(
         Paragraph::new(sel.help())
             .wrap(Wrap { trim: true })
@@ -707,6 +876,32 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
         Some(d) => {
             lines.push(Line::from(Span::styled(d.describe(), Style::new().bold())));
             lines.push(Line::raw(""));
+            if app.cfg.mode.shared() {
+                shared_layout_lines(app, &mut lines);
+            } else {
+                if !app.layout.parts.is_empty() {
+                    lines.push(Line::styled(
+                        format!("{} existing partition(s) will be DESTROYED", app.layout.parts.len()),
+                        Style::new().fg(Color::Red).bold(),
+                    ));
+                }
+                erase_layout_lines(app, &mut lines);
+            }
+            lines.push(Line::raw(""));
+            lines.push(Line::styled("Bootloader: Limine", Style::new().fg(DIM)));
+            lines.push(Line::styled("Base: Void Linux (glibc) + Wired kernel", Style::new().fg(DIM)));
+            let fw = if system::is_uefi() { "UEFI" } else { "BIOS" };
+            lines.push(Line::styled(format!("This PC booted in {fw} mode"), Style::new().fg(DIM)));
+        }
+    }
+    f.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" Disk layout ").border_style(Style::new().fg(DIM))),
+        plan_area,
+    );
+}
+
+/// Erase mode: the partitions that will be created.
+fn erase_layout_lines(app: &App, lines: &mut Vec<Line<'static>>) {
             for (i, p) in app.cfg.plan().iter().enumerate() {
                 let size = if p.mib == 0 { "too small".to_string() } else { fmt_mib(p.mib) };
                 lines.push(Line::from(vec![
@@ -717,17 +912,53 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
                     Span::styled(p.mount, Style::new().fg(ACCENT)),
                 ]));
             }
-            lines.push(Line::raw(""));
-            lines.push(Line::styled("GPT, bootloader: Limine", Style::new().fg(DIM)));
-            lines.push(Line::styled("Base: Void Linux (glibc) + Wired kernel", Style::new().fg(DIM)));
-            let fw = if system::is_uefi() { "UEFI" } else { "BIOS" };
-            lines.push(Line::styled(format!("This PC booted in {fw} mode"), Style::new().fg(DIM)));
+}
+
+/// Shared modes: every existing partition with what happens to it, in disk order.
+fn shared_layout_lines(app: &App, lines: &mut Vec<Line<'static>>) {
+    let cfg = &app.cfg;
+    // (start, line) so the new partition sorts into place
+    let mut rows: Vec<(u64, Line<'static>)> = Vec::new();
+    for p in &app.layout.parts {
+        let (tag, style) = if cfg.mode == Mode::Existing && cfg.root_part.as_ref().is_some_and(|r| r.index == p.index) {
+            ("FORMAT -> /", Style::new().fg(Color::Red).bold())
+        } else if cfg.esp_part.as_ref().is_some_and(|e| e.index == p.index) {
+            ("shared -> /boot", Style::new().fg(ACCENT))
+        } else {
+            ("keep", Style::new().fg(Color::Green))
+        };
+        let what = if p.label.is_empty() { p.fs.clone() } else { format!("{} '{}'", p.fs, p.label) };
+        rows.push((
+            p.start_lba,
+            Line::from(vec![
+                Span::styled(format!("{:>2} ", p.index), Style::new().fg(DIM)),
+                Span::raw(format!("{:<20}", truncate(&what, 20))),
+                Span::styled(format!("{:>10}", human(p.size())), Style::new().fg(ACCENT2)),
+                Span::raw("  "),
+                Span::styled(tag, style),
+            ]),
+        ));
+    }
+    if cfg.mode == Mode::FreeSpace {
+        if let Some(r) = &cfg.free {
+            rows.push((
+                r.start_lba,
+                Line::from(vec![
+                    Span::styled(" + ", Style::new().fg(Color::Yellow)),
+                    Span::raw(format!("{:<20}", "new ext4 'wired'")),
+                    Span::styled(format!("{:>10}", human(r.size())), Style::new().fg(ACCENT2)),
+                    Span::raw("  "),
+                    Span::styled("NEW -> /", Style::new().fg(Color::Yellow).bold()),
+                ]),
+            ));
         }
     }
-    f.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" Disk layout ").border_style(Style::new().fg(DIM))),
-        plan_area,
-    );
+    rows.sort_by_key(|(s, _)| *s);
+    lines.extend(rows.into_iter().map(|(_, l)| l));
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { s.chars().take(n - 1).collect::<String>() + "~" }
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -773,7 +1004,7 @@ fn draw_popup(f: &mut Frame, area: Rect, p: &mut Popup) {
             f.render_widget(ftext, filter_area);
         }
         Popup::Input { title, prompt, value, masked, error, .. } => {
-            let r = centered(area, 64, 7);
+            let r = centered(area, 72, 10);
             f.render_widget(Clear, r);
             let shown = if *masked { "*".repeat(value.chars().count()) } else { value.clone() };
             let mut lines = vec![

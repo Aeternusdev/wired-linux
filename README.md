@@ -16,7 +16,7 @@ sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
                  cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates
 # plus Rust: https://rustup.rs
 
-./build.sh            # -> out/wired-linux-0.4.0.iso
+./build.sh            # -> out/wired-linux-0.5.0.iso
 ./build.sh run        # build + boot in QEMU (KVM=1 ./build.sh run for speed)
 KERNEL=7.4 ./build.sh # any tag from github.com/torvalds/linux
 ```
@@ -31,7 +31,7 @@ only redo what changed. The installer needs internet access (it downloads Void p
 truncate -s 8G disk.img
 # UEFI (needs the ovmf package); drop -bios ... for BIOS
 qemu-system-x86_64 -enable-kvm -m 1G -bios /usr/share/ovmf/OVMF.fd \
-    -cdrom out/wired-linux-0.4.0.iso -drive file=disk.img,format=raw
+    -cdrom out/wired-linux-0.5.0.iso -drive file=disk.img,format=raw
 # in the live shell:  wired-install
 # then boot the installed system without the ISO:
 qemu-system-x86_64 -enable-kvm -m 1G -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
@@ -40,7 +40,7 @@ qemu-system-x86_64 -enable-kvm -m 1G -bios /usr/share/ovmf/OVMF.fd -drive file=d
 ## Flash to a USB stick
 
 ```sh
-sudo dd if=out/wired-linux-0.4.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=out/wired-linux-0.5.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 (or just drop the .iso on a Ventoy stick)
 
@@ -52,10 +52,11 @@ A Rust TUI (ratatui). Everything is editable from one settings screen:
 |---|---|
 | Keyboard layout | `us` (applied live, so passwords are typed with it) |
 | Disk | the only disk, if there's just one |
+| Install mode | erase the disk / use free space / use an existing partition |
 | Boot mode | UEFI + BIOS |
 | EFI partition size | 512 MiB |
 | Swap size | none |
-| Mirror | `repo-default.voidlinux.org` (+ other tier-1 mirrors, or a custom URL) |
+| Mirror | `repo-fastly.voidlinux.org` (+ other tier-1 mirrors, or a custom URL) |
 | Extra packages | none (e.g. `nvim git htop`) |
 | Hostname | `wired` |
 | Timezone | UTC |
@@ -64,11 +65,27 @@ A Rust TUI (ratatui). Everything is editable from one settings screen:
 | User account | optional, joins `wheel` (sudo), `audio`, `video`, `input`... |
 | Kernel parameters | `quiet loglevel=3` |
 
-What it does:
+### Install modes
+
+- **Erase the whole disk**: fresh GPT, Wired's own ESP, UEFI + BIOS boot. The default.
+- **Use free space**: adds one ext4 partition in unallocated space. Nothing else is touched.
+- **Use an existing partition**: formats the partition you pick (the picker shows filesystem,
+  label and "last mounted at", and flags anything that looks like another system's `/`).
+
+The two sharing modes need UEFI and a GPT disk. They **reuse the existing EFI partition without
+formatting it**: Wired only adds `EFI/wired/` (Limine, `limine.conf`, `vmlinuz-wired`), creates a
+"Wired Linux" firmware boot entry (efivarfs, like efibootmgr) and, by default, puts it first in
+`BootOrder`. Limine's menu lists the other bootloaders it finds on the ESP (`EFI/ubuntu/shimx64.efi`,
+Windows Boot Manager...) and chainloads them. The firmware's own boot menu still has the old
+entries, so you can always get back.
+
+`wired-install` never shrinks partitions: free up space first (GParted from any live USB).
+
+What it does (erase mode):
 
 1. GPT: BIOS boot 1 MiB + ESP FAT32 (`/boot`) + optional swap + ext4 root
 2. `xbps-install -S -r /mnt base-system <extras>` from the chosen Void mirror. Void's own kernel,
-   dracut and firmware are blocked with `ignorepkg` in `/etc/xbps.d/10-wired-ignore.conf`
+   dracut and most firmware are blocked with `ignorepkg` in `/etc/xbps.d/10-wired-ignore.conf`
 3. **Limine** (UEFI fallback path `EFI/BOOT/BOOTX64.EFI` + BIOS stages) booting `vmlinuz-wired`
 4. Void-style config: `/etc/fstab` (UUIDs), hostname, `/etc/localtime`, `KEYMAP` in `/etc/rc.conf`,
    locale in `/etc/locale.conf` + `/etc/default/libc-locales`, runit services (`dhcpcd`, gettys),

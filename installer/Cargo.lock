@@ -1762,6 +1762,7 @@ name = "wired-install"
 version = "0.1.0"
 dependencies = [
  "gpt",
+ "libc",
  "ratatui",
  "uuid",
 ]

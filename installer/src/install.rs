@@ -18,7 +18,8 @@ use gpt::disk::LogicalBlockSize;
 use gpt::mbr::ProtectiveMBR;
 use gpt::partition_types;
 
-use crate::system::{Disk, WIRED_LIB, ZONEINFO_DIR};
+use crate::efi;
+use crate::system::{self as sys, Disk, FreeRegion, PartInfo, WIRED_LIB, ZONEINFO_DIR};
 
 const TARGET: &str = "/mnt";
 const MIB: u64 = 1024 * 1024;
@@ -35,15 +36,14 @@ const IGNORED_PKGS: &[&str] = &[
     "linux-firmware-amd",
     "linux-firmware-intel",
     "linux-firmware-nvidia",
-    "linux-firmware-network",
     "linux-firmware-broadcom",
     "linux-firmware-qualcomm",
     "wifi-firmware",
 ];
 
 pub const MIRRORS: &[(&str, &str)] = &[
-    ("https://repo-default.voidlinux.org/current", "Tier 1 · default (auto)"),
     ("https://repo-fastly.voidlinux.org/current", "Tier 1 · Fastly CDN"),
+    ("https://repo-default.voidlinux.org/current", "Tier 1 · default (auto)"),
     ("https://repo-de.voidlinux.org/current", "Tier 1 · Germany"),
     ("https://repo-fi.voidlinux.org/current", "Tier 1 · Finland"),
 ];
@@ -92,6 +92,38 @@ impl BootMode {
     }
 }
 
+/// How the disk is used.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Wipe the disk, create a fresh GPT.
+    Erase,
+    /// Create a new partition in unallocated space; keep everything else.
+    FreeSpace,
+    /// Format one existing partition; keep everything else.
+    Existing,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Erase, Mode::FreeSpace, Mode::Existing];
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Erase => "Erase disk",
+            Mode::FreeSpace => "Free space",
+            Mode::Existing => "Existing partition",
+        }
+    }
+    pub fn long_label(self) -> &'static str {
+        match self {
+            Mode::Erase => "Erase the whole disk",
+            Mode::FreeSpace => "Use free space (keep other partitions)",
+            Mode::Existing => "Use an existing partition (format it, keep the rest)",
+        }
+    }
+    pub fn shared(self) -> bool {
+        self != Mode::Erase
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct User {
     pub name: String,
@@ -102,6 +134,15 @@ pub struct User {
 pub struct Config {
     pub keymap: String,
     pub disk: Option<Disk>,
+    pub mode: Mode,
+    /// FreeSpace: where the new root partition goes
+    pub free: Option<FreeRegion>,
+    /// Existing: the partition to format as /
+    pub root_part: Option<PartInfo>,
+    /// Shared modes: the existing EFI system partition (never formatted)
+    pub esp_part: Option<PartInfo>,
+    /// Shared modes: put Wired first in the firmware's BootOrder
+    pub default_boot: bool,
     pub boot: BootMode,
     pub esp_mib: u64,
     pub swap_mib: u64,
@@ -120,6 +161,11 @@ impl Default for Config {
         Config {
             keymap: "us".into(),
             disk: None,
+            mode: Mode::Erase,
+            free: None,
+            root_part: None,
+            esp_part: None,
+            default_boot: true,
             boot: BootMode::Both,
             esp_mib: 512,
             swap_mib: 0,
@@ -162,12 +208,39 @@ impl Config {
     /// Everything that must be fixed before installing.
     pub fn problems(&self) -> Vec<String> {
         let mut p = Vec::new();
-        match &self.disk {
-            None => p.push("choose a disk".into()),
-            Some(_) => {
+        const MIN_ROOT: u64 = 4 * 1024 * MIB;
+        match (&self.disk, self.mode) {
+            (None, _) => p.push("choose a disk".into()),
+            (Some(_), Mode::Erase) => {
                 let root = self.plan().last().map(|r| r.mib).unwrap_or(0);
                 if root < 4096 {
                     p.push("not enough space: root needs at least 4 GiB".into());
+                }
+            }
+            (Some(_), mode) => {
+                if !sys::is_uefi() {
+                    p.push("sharing a disk needs UEFI: boot this live system in UEFI mode".into());
+                }
+                match mode {
+                    Mode::FreeSpace => match &self.free {
+                        None => p.push("choose a free space region".into()),
+                        Some(f) if f.size() < MIN_ROOT => p.push("the free region needs at least 4 GiB".into()),
+                        _ => {}
+                    },
+                    _ => match &self.root_part {
+                        None => p.push("choose the partition to install on".into()),
+                        Some(r) if r.size() < MIN_ROOT => p.push("that partition is smaller than 4 GiB".into()),
+                        Some(r) if r.is_esp() => p.push("can't install on the EFI partition".into()),
+                        _ => {}
+                    },
+                }
+                match &self.esp_part {
+                    None => p.push("choose the EFI system partition to share".into()),
+                    Some(e) if e.fs != "vfat" => p.push("the EFI partition isn't FAT formatted".into()),
+                    Some(e) if self.root_part.as_ref().is_some_and(|r| r.index == e.index) => {
+                        p.push("root and EFI can't be the same partition".into())
+                    }
+                    _ => {}
                 }
             }
         }
@@ -323,13 +396,21 @@ impl Installer<'_> {
 
         self.step(0);
         self.release_disk(&disk);
-        self.wipe(&disk)?;
-
-        self.step(1);
-        let parts = self.partition(&disk)?;
+        let parts = if cfg.mode == Mode::Erase {
+            self.wipe(&disk)?;
+            self.step(1);
+            self.partition(&disk)?
+        } else {
+            self.step(1);
+            self.shared_parts(&disk)?
+        };
 
         self.step(2);
-        self.sh("mkdosfs", &["-n", "WIRED_ESP", &parts.esp])?;
+        if cfg.mode == Mode::Erase {
+            self.sh("mkdosfs", &["-n", "WIRED_ESP", &parts.esp])?;
+        } else {
+            self.log(format!("  keeping the EFI partition {} as it is (not formatted)", parts.esp));
+        }
         let esp_uuid = vfat_serial(&parts.esp)?;
         let swap_uuid = match &parts.swap {
             Some(swap) => {
@@ -346,12 +427,20 @@ impl Installer<'_> {
         self.sh("mount", &["-t", "ext4", &parts.root, TARGET])?;
         fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
         self.sh("mount", &["-t", "vfat", "-o", "umask=0077", &parts.esp, &format!("{TARGET}/boot")])?;
+        let free = free_bytes(&format!("{TARGET}/boot"));
+        if free < 48 * MIB {
+            return Err(format!("the EFI partition only has {} free; Wired needs ~48 MiB", sys::human(free)));
+        }
 
         self.step(4);
         self.bootstrap()?;
 
         self.step(5);
-        self.bootloader(&disk, &parts)?;
+        if cfg.mode == Mode::Erase {
+            self.bootloader(&disk, &parts)?;
+        } else {
+            self.bootloader_shared(&parts)?;
+        }
 
         self.step(6);
         self.configure(&root_uuid, &esp_uuid, swap_uuid.as_deref())?;
@@ -485,6 +574,7 @@ impl Installer<'_> {
         let parts = Parts {
             bios_index: bios_id,
             esp: disk.part(esp_id),
+            esp_part: None,
             swap: swap_id.map(|i| disk.part(i)),
             root: disk.part(root_id),
             root_partuuid,
@@ -496,6 +586,170 @@ impl Installer<'_> {
             thread::sleep(Duration::from_millis(100));
         }
         Err(format!("{} never showed up after partitioning", parts.root))
+    }
+
+    /// Shared modes: resolve the root and ESP partitions, re-checking the disk first.
+    fn shared_parts(&self, disk: &Disk) -> R<Parts> {
+        let cfg = self.cfg;
+        let esp = cfg.esp_part.clone().ok_or("no EFI partition chosen")?;
+        // never act on a stale view of the disk
+        let now = sys::scan(disk);
+        if !now.gpt {
+            return Err(format!("{} has no GPT partition table", disk.path));
+        }
+        let same = |p: &PartInfo| now.parts.iter().any(|q| q.index == p.index && q.part_guid == p.part_guid);
+        if !same(&esp) {
+            return Err("the EFI partition changed since it was selected; restart wired-install".into());
+        }
+        self.log(format!("  EFI partition: {}", esp.describe()));
+        let (root, root_partuuid) = match cfg.mode {
+            Mode::FreeSpace => {
+                let r = cfg.free.clone().ok_or("no free space region chosen")?;
+                let still_free = now
+                    .free
+                    .iter()
+                    .any(|f| f.start_lba <= r.start_lba && r.start_lba + r.size_lba <= f.start_lba + f.size_lba);
+                if !still_free {
+                    return Err("that free space region is no longer free; restart wired-install".into());
+                }
+                self.create_partition(disk, &r)?
+            }
+            _ => {
+                let p = cfg.root_part.clone().ok_or("no partition chosen")?;
+                if !same(&p) {
+                    return Err("the chosen partition changed; restart wired-install".into());
+                }
+                self.log(format!("  installing on {} (it will be formatted)", p.describe()));
+                (p.path.clone(), p.part_guid.to_string())
+            }
+        };
+        Ok(Parts { bios_index: None, esp: esp.path.clone(), esp_part: Some(esp), swap: None, root, root_partuuid })
+    }
+
+    /// Adds one partition in unallocated space. Every existing entry is kept as is.
+    fn create_partition(&self, disk: &Disk, region: &FreeRegion) -> R<(String, String)> {
+        let lb = disk.sector;
+        let lbs = if lb == 4096 { LogicalBlockSize::Lb4096 } else { LogicalBlockSize::Lb512 };
+        let align = MIB / lb;
+        let mut g = gpt::GptConfig::new()
+            .writable(true)
+            .logical_block_size(lbs)
+            .open(&disk.path)
+            .map_err(|e| format!("reading GPT: {e}"))?;
+        let before = g.partitions().values().filter(|p| p.is_used()).count();
+        let id = g.find_next_partition_id().ok_or("the partition table is full")?;
+        let start = region.start_lba.div_ceil(align) * align;
+        let len = (region.start_lba + region.size_lba - start) / align * align;
+        g.add_partition_at("Wired Linux", id, start, len, partition_types::LINUX_FS, 0)
+            .map_err(|e| format!("adding partition: {e}"))?;
+        let guid = g.partitions()[&id].part_guid.to_string();
+        let after = g.partitions().values().filter(|p| p.is_used()).count();
+        if after != before + 1 {
+            return Err("partition table sanity check failed, nothing was written".into());
+        }
+        self.log(format!("  new partition #{id} \"Wired Linux\": {} at LBA {start}", sys::human(len * lb)));
+        g.write().map_err(|e| format!("writing GPT: {e}"))?;
+        self.sh("blockdev", &["--rereadpt", &disk.path])?;
+        let path = disk.part(id);
+        for _ in 0..50 {
+            if Path::new(&path).exists() {
+                return Ok((path, guid));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Err(format!("{path} never showed up after partitioning"))
+    }
+
+    /// Shared ESP: everything of Wired's lives in EFI/wired; the firmware gets a boot entry.
+    fn bootloader_shared(&self, parts: &Parts) -> R {
+        let cfg = self.cfg;
+        let esp = parts.esp_part.as_ref().ok_or("no EFI partition")?;
+        let dir = format!("{TARGET}/boot/EFI/wired");
+        self.copy(&format!("{WIRED_LIB}/vmlinuz"), &format!("{dir}/vmlinuz-wired"), 0o644)?;
+        self.copy(&format!("{WIRED_LIB}/limine/BOOTX64.EFI"), &format!("{dir}/BOOTX64.EFI"), 0o644)?;
+
+        let root = format!("root=PARTUUID={} ro rootwait", parts.root_partuuid);
+        let mut conf = format!(
+            "# Limine config — see https://github.com/limine-bootloader/limine/blob/trunk/CONFIG.md\n\
+             timeout: 5\n\
+             interface_branding: Wired Linux\n\
+             interface_branding_colour: 5\n\
+             \n\
+             /Wired Linux\n\
+             \x20   protocol: linux\n\
+             \x20   path: boot():/EFI/wired/vmlinuz-wired\n\
+             \x20   cmdline: {root} {}\n\
+             \n\
+             /Wired Linux (verbose boot)\n\
+             \x20   protocol: linux\n\
+             \x20   path: boot():/EFI/wired/vmlinuz-wired\n\
+             \x20   cmdline: {root}\n",
+            cfg.kernel_params.trim()
+        );
+        for (label, path) in self.other_systems() {
+            self.log(format!("  found {label}: {path}"));
+            conf += &format!("\n/{label}\n    protocol: efi\n    path: boot():{path}\n");
+        }
+        self.write("/boot/EFI/wired/limine.conf", &conf)?;
+
+        let loc = efi::EspLocation {
+            part_number: esp.index,
+            start_lba: esp.start_lba,
+            size_lba: esp.size_lba,
+            part_guid: esp.part_guid,
+        };
+        let num = efi::add_boot_entry("Wired Linux", &loc, "\\EFI\\wired\\BOOTX64.EFI", cfg.default_boot)?;
+        self.log(format!(
+            "  firmware boot entry Boot{num:04X} \"Wired Linux\"{}",
+            if cfg.default_boot { ", first in BootOrder" } else { ", last in BootOrder" }
+        ));
+        Ok(())
+    }
+
+    /// Other bootloaders on the ESP, to chainload from Limine's menu: (menu label, path).
+    fn other_systems(&self) -> Vec<(String, String)> {
+        let efi = format!("{TARGET}/boot/EFI");
+        let list = |p: &str| -> Vec<String> {
+            fs::read_dir(p)
+                .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+                .unwrap_or_default()
+        };
+        let mut dirs: Vec<String> =
+            list(&efi).into_iter().filter(|d| Path::new(&format!("{efi}/{d}")).is_dir()).collect();
+        dirs.sort();
+        let mut out = Vec::new();
+        for d in dirs {
+            let low = d.to_lowercase();
+            if low == "boot" || low == "wired" {
+                continue;
+            }
+            // (path relative to the vendor dir, lowercase file name)
+            let mut files: Vec<(String, String)> = Vec::new();
+            for sub in ["", "Boot", "boot"] {
+                let p = if sub.is_empty() { format!("{efi}/{d}") } else { format!("{efi}/{d}/{sub}") };
+                for f in list(&p) {
+                    if f.to_lowercase().ends_with(".efi") {
+                        let rel = if sub.is_empty() { f.clone() } else { format!("{sub}/{f}") };
+                        files.push((rel, f.to_lowercase()));
+                    }
+                }
+            }
+            let preferred = ["shimx64.efi", "grubx64.efi", "bootmgfw.efi", "systemd-bootx64.efi", "bootx64.efi"];
+            let helpers = ["mmx64.efi", "fbx64.efi", "mmia32.efi", "bootmgr.efi", "memtest.efi"];
+            let pick = preferred
+                .iter()
+                .find_map(|want| files.iter().find(|(_, n)| n == want))
+                .or_else(|| files.iter().find(|(_, n)| !helpers.contains(&n.as_str())));
+            let Some((rel, _)) = pick else { continue };
+            let label = match low.as_str() {
+                "ubuntu" => "Ubuntu-based system (EFI/ubuntu)".to_string(),
+                "zorin" => "Zorin OS".to_string(),
+                "microsoft" => "Windows Boot Manager".to_string(),
+                _ => format!("Other system (EFI/{d})"),
+            };
+            out.push((label, format!("/EFI/{d}/{rel}")));
+        }
+        out
     }
 
     /// Install Void's base-system (+ extra packages) into /mnt with the live system's static xbps.
@@ -532,6 +786,8 @@ impl Installer<'_> {
         };
 
         let mut pkgs = vec!["base-system".to_string()];
+        // r8169 & co. load NIC firmware at link-up, so it can live on the root fs
+        pkgs.push("linux-firmware-network".into());
         pkgs.extend(cfg.extra_packages());
         let mut args: Vec<&str> = vec!["-S", "-y", "-r", TARGET];
         args.extend(pkgs.iter().map(String::as_str));
@@ -830,6 +1086,8 @@ fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool) -> String {
 struct Parts {
     bios_index: Option<u32>,
     esp: String,
+    /// shared modes: the existing ESP (for the firmware boot entry)
+    esp_part: Option<PartInfo>,
     swap: Option<String>,
     root: String,
     root_partuuid: String,
@@ -841,6 +1099,15 @@ fn read_at(dev: &str, off: u64, len: usize) -> R<Vec<u8>> {
     let mut buf = vec![0u8; len];
     f.read_exact(&mut buf).map_err(|e| e.to_string())?;
     Ok(buf)
+}
+
+fn free_bytes(path: &str) -> u64 {
+    let Ok(c) = std::ffi::CString::new(path) else { return 0 };
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return 0;
+    }
+    st.f_bavail as u64 * st.f_frsize as u64
 }
 
 /// FAT32 volume serial (offset 0x43) as shown by blkid: "ABCD-1234"
