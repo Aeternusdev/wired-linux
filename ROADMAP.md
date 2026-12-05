@@ -20,15 +20,17 @@ Without these, Wired can't be called stable.
 - [ ] `wired-install`, `w`, `fetch` and artwork as packages, so 1.0 → 1.1 is a `w -Syu`, not a reinstall
       *(w, fetch and wired-kernel are in `wired-base`; wired-install and artwork still to do)*
 - [ ] Close the intermittent "mouse missing until replugged" bug (0.6) and any other boot races
-- [ ] Broad kernel config, close to Void's/Arch's (cheap now that drivers are modules)
+- [x] Broad kernel config: Wi-Fi, Bluetooth, Intel/NVIDIA GPUs, laptops, KVM, containers (~290 modules)
 
 ## 0.9 — hardware and a trustworthy installer
 
-- [ ] Wi-Fi drivers + firmware, also in the **live ISO** (install without a cable, e.g. `iwctl`)
-- [ ] Bluetooth, webcams (UVC), game controllers (xpad), USB serial
-- [ ] Intel (i915/xe) and NVIDIA (nouveau) GPUs
-- [ ] Laptops: suspend/hibernate, backlight, battery, touchpads
-- [ ] KVM, overlayfs and the netfilter bits Docker/Podman need
+- [ ] Wi-Fi in the **live ISO** (install without a cable, e.g. `iwctl`) — drivers + firmware for
+      installed systems are done (0.8)
+- [x] Bluetooth, webcams (UVC), game controllers (xpad), USB serial *(0.8)*
+- [x] Intel (i915/xe) and NVIDIA (nouveau) GPUs *(0.8)*
+- [ ] Laptops: suspend/hibernate, backlight, battery, touchpads — drivers in since 0.8; still
+      Intel SOF audio, and testing on real laptops
+- [x] KVM, overlayfs and the netfilter bits Docker/Podman need *(0.8)*
 - [ ] Save the full install log to `/var/log/wired-install.log`
 - [ ] Encrypted root (LUKS) — dracut already paves the way
 - [ ] Btrfs with snapshots as an option (with the previous-kernel entry, Wired gets hard to break for good)

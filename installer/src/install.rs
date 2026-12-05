@@ -26,17 +26,14 @@ const TARGET: &str = "/mnt";
 const MIB: u64 = 1024 * 1024;
 const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-/// Void packages we never want: Wired ships its own kernel, and most firmware packages
-/// are huge (linux-firmware-amd is installed on AMD hardware, see bootstrap()).
+/// Void packages we never want: Wired ships its own kernel, and the firmware meta-packages
+/// would pull every blob (the ones this machine needs are installed by hw::firmware_packages).
 /// Written to /etc/xbps.d so updates respect it too.
 const IGNORED_PKGS: &[&str] = &[
     "linux",
     "linux-base",
     "linux-headers",
     "linux-firmware",
-    "linux-firmware-intel",
-    "linux-firmware-nvidia",
-    "linux-firmware-broadcom",
     "linux-firmware-qualcomm",
     "wifi-firmware",
 ];
@@ -150,6 +147,7 @@ const DESKTOP_COMMON: &[&str] = &[
     "xdg-user-dirs",
     "xdg-utils",
     "dejavu-fonts-ttf",
+    "bluez",
 ];
 
 impl Desktop {
@@ -942,9 +940,10 @@ impl Installer<'_> {
         pkgs.push("terminus-font".into());
         // initramfs generator (Wired's kernel loads its GPU/input drivers as modules)
         pkgs.push("dracut".into());
-        // AMD GPU firmware + AMD CPU microcode
-        if !hw::amd_gpus().is_empty() || hw::amd_cpu() {
-            pkgs.push("linux-firmware-amd".into());
+        // firmware for this machine's GPU / Wi-Fi (plus AMD CPU microcode)
+        for p in hw::firmware_packages() {
+            self.log(format!("  firmware: {p}"));
+            pkgs.push(p.into());
         }
         pkgs.extend(cfg.extra_packages());
         self.xbps_install(&pkgs)
@@ -1181,6 +1180,8 @@ impl Installer<'_> {
         if d.network_manager() {
             self.enable_service("NetworkManager")?;
         }
+        // the desktops' Bluetooth panels talk to bluetoothd (idle without an adapter)
+        self.enable_service("bluetoothd")?;
 
         // PipeWire as the sound server: session manager + PulseAudio replacement + ALSA plugin
         self.link("/usr/share/examples/wireplumber/10-wireplumber.conf", "/etc/pipewire/pipewire.conf.d/10-wireplumber.conf")?;

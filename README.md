@@ -110,9 +110,11 @@ entries, so you can always get back.
 What it does (erase mode):
 
 1. GPT: BIOS boot 1 MiB + ESP FAT32 (`/boot`) + optional swap + ext4 root
-2. `xbps-install -S -r /mnt base-system dracut <extras>` from the chosen Void mirror, plus
-   `linux-firmware-amd` on AMD hardware. Void's own kernel and the other firmware packages are
-   blocked with `ignorepkg` in `/etc/xbps.d/10-wired-ignore.conf`
+2. `xbps-install -S -r /mnt base-system dracut <extras>` from the chosen Void mirror, plus the
+   firmware this machine needs: `linux-firmware-network` always (wired NICs, Wi-Fi, Bluetooth),
+   `-amd`, `-intel`, `-nvidia`, `-broadcom` when such a GPU/CPU/Wi-Fi card is there. Void's own
+   kernel and the firmware meta-packages are blocked with `ignorepkg` in
+   `/etc/xbps.d/10-wired-ignore.conf`
 3. The desktop's packages, in their own `xbps-install` run
 4. **Limine** (UEFI fallback path `EFI/BOOT/BOOTX64.EFI` + BIOS stages) booting `vmlinuz-wired`
    with `initramfs-wired.img`
@@ -234,12 +236,23 @@ For a menu: `make -C kernel-src/linux-7.3 menuconfig`.
 
 ## What's in it
 
-- Graphics: amdgpu (AMD), bochs/virtio-gpu (QEMU), simpledrm (any GPU, firmware framebuffer)
+- Graphics: amdgpu (AMD), i915/xe (Intel), nouveau (NVIDIA), bochs/virtio-gpu (QEMU), simpledrm
+  (any GPU, firmware framebuffer). The live system keeps Intel/NVIDIA on simpledrm
+  (`/etc/modprobe.d/wired-live.conf`), since their firmware isn't on the ISO
 - Sound: HD-audio (Realtek and other onboard codecs, HDMI/DP audio), USB audio
-- Networking: DHCP on every wired NIC (e1000/e1000e, r8169, 8139too, virtio)
-- Storage: SATA (AHCI), NVMe, USB sticks; ext4, btrfs, vfat, exFAT, NTFS (ntfs3), ISO9660
+- Networking: wired NICs (Intel e1000e/igb/igc/ixgbe, Realtek r8169, Atheros, Broadcom tg3,
+  Aquantia, virtio), USB Ethernet and phone tethering; Wi-Fi (Intel iwlwifi, Atheros/Qualcomm
+  ath9k–ath12k, MediaTek mt76, Realtek rtw88/rtw89/rtl8xxxu, Broadcom brcmfmac); Bluetooth (btusb)
+- Input/USB: game controllers (xpad, PlayStation, Nintendo, Steam), Logitech receivers, webcams
+  (UVC), USB serial (FTDI, CH341, CP210x, PL2303), card readers, printers
+- Laptops: backlight, battery, hotkeys (ThinkPad, IdeaPad, ASUS, HP, Dell, Acer), I2C touchpads,
+  AMD s2idle, temperature sensors
+- Storage: SATA (AHCI), NVMe, USB sticks (+UAS); ext4, btrfs, vfat, exFAT, NTFS (ntfs3), XFS,
+  UDF, SquashFS, ISO9660; dm-crypt (LUKS), zram
+- Virtualization and containers: KVM (Intel/AMD), vhost, VFIO, bridges/veth, overlayfs, nftables
+  NAT; NTSYNC for Wine/Proton
 - ~300 BusyBox tools: vi, top, ip, ping, wget, fdisk, mount, tar, httpd, telnet...
 - Installed system: Void's base (runit, glibc, bash, eudev, dhcpcd, sudo...), your desktop of
   choice + anything from Void's repositories through `w`
-- No Wi-Fi yet (Wired's kernel has no Wi-Fi drivers and firmware is ignored). Intel and NVIDIA
-  GPUs run on simpledrm for now (no 3D acceleration)
+- Not yet: Wi-Fi in the live ISO (install over a cable), Intel SOF audio on recent laptops,
+  NVIDIA's proprietary driver (Wired's kernel has no headers package for DKMS)
