@@ -51,7 +51,17 @@ if [ "${1:-}" = publish ]; then
     ls "$PKGS"/*.xbps >/dev/null 2>&1 || { echo "no packages in $PKGS: run ./build.sh first"; exit 1; }
     [ -f "$PUBLISH_SCRIPT" ] || { echo "publish script not found: $PUBLISH_SCRIPT"; exit 1; }
     mkdir -p "$REPO_DIR/x86_64"
+    # A published package never changes under the same version: a rebuild produces another
+    # archive (other hash), and replacing it would break clients' checks. Bump the version or
+    # the revision (kernel/revisions) to publish a rebuild.
     for f in "$PKGS"/*.xbps; do
+        dest="$REPO_DIR/x86_64/${f##*/}"
+        if [ -f "$dest" ]; then
+            if ! cmp -s "$f" "$dest"; then
+                log "${f##*/}: already published (a different build); keeping the published one"
+            fi
+            continue
+        fi
         log "${f##*/} -> $REPO_DIR/x86_64/"
         cp "$f" "$REPO_DIR/x86_64/"
     done
