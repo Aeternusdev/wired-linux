@@ -20,7 +20,8 @@ Without these, Wired can't be called stable.
 - [x] Wired's own files as packages, so 1.0 → 1.1 is a `w -Syu`, not a reinstall: `wired-base` has
       `w`, `fetch`, `wired-kernel`, the version, the xbps settings and the repository key (0.8.1).
       The installer stays on the ISO; artwork comes with the visual identity (1.0)
-- [ ] Close the intermittent "mouse missing until replugged" bug (0.6) and any other boot races
+- [x] Close the intermittent "mouse missing until replugged" bug (0.6): not seen again on nyx since
+      the modular kernel + udev in the initramfs (0.7); reopen if it comes back
 - [x] Broad kernel config: Wi-Fi, Bluetooth, Intel/NVIDIA GPUs, laptops, KVM, containers (~290 modules)
 
 ## 0.9 — hardware and a trustworthy installer
@@ -53,6 +54,7 @@ Without these, Wired can't be called stable.
       port), swap kinds; the live system's tools checked before installing *(0.9.1)*
 - [ ] Run it in GitHub Actions (or before every published ISO)
 - [ ] Real hardware list: nyx (AMD), at least one laptop and one Intel or NVIDIA machine
+      (waiting for hardware; also covers Wi-Fi and the laptop items above)
 
 ## 1.0 — release
 
