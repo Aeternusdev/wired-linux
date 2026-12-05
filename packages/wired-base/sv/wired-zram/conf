@@ -1,0 +1,7 @@
+# zram swap (wired-zram service): compressed swap in RAM. Apply: sv restart wired-zram
+# size, as a percentage of RAM (it only uses what's swapped out, after compression)
+ZRAM_PERCENT=50
+# zstd (better ratio) or lz4 (faster)
+ZRAM_ALGORITHM=zstd
+# swap priority: above any swap file or partition, so they're only used once zram is full
+ZRAM_PRIORITY=100

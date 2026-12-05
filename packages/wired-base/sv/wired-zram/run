@@ -1,0 +1,23 @@
+#!/bin/sh
+# zram swap (Wired Linux, wired-base): a zram device as swap, then idles (runit keeps it
+# "up"); stopping the service (finish) takes the swap away. Settings: ./conf
+exec 2>&1
+# Void's runit has `pause`; sleep is the fallback
+idle() { command -v pause >/dev/null && exec pause; exec sleep infinity; }
+[ -r ./conf ] && . ./conf
+state=/run/wired-zram
+dev=$(cat "$state" 2>/dev/null || true)
+if [ -z "$dev" ] || ! grep -q "^$dev " /proc/swaps; then
+    modprobe zram || exit 1
+    mem=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+    size=$((mem * ${ZRAM_PERCENT:-50} / 100))K
+    # a free zram device (zramctl adds one if needed); `zramctl --reset` removes it again
+    dev=$(zramctl --find --algorithm "${ZRAM_ALGORITHM:-zstd}" --size "$size") || exit 1
+    if ! mkswap -L zram "$dev" >/dev/null || ! swapon --priority "${ZRAM_PRIORITY:-100}" "$dev"; then
+        zramctl --reset "$dev"
+        exit 1
+    fi
+    echo "$dev" > "$state"
+    echo "zram swap: $dev, $size, ${ZRAM_ALGORITHM:-zstd}"
+fi
+idle

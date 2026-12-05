@@ -10,9 +10,11 @@
 #   wired-kernel rebuild    the same, rebuilding every initramfs (after changing dracut's config)
 #   wired-kernel list       the installed kernels and which ones boot
 #
-# Settings: /etc/wired-boot.conf (written by wired-install, or read back from limine.conf on
-# systems installed before 0.8). Extra Limine entries, e.g. other systems to chainload:
-# /etc/wired-boot/extra.conf
+# Settings: /etc/wired-boot.conf (written by wired-install or wired-boot, or read back from
+# limine.conf on systems installed before 0.8): the root is root=PARTUUID=$ROOT_PARTUUID, or
+# root=$ROOT when set (e.g. UUID=... inside LUKS), followed by $ROOT_OPTS (what the root needs:
+# rd.luks.uuid=..., rootflags=subvol=@) and $CMDLINE (your options). Extra Limine entries,
+# e.g. other systems to chainload: /etc/wired-boot/extra.conf
 set -eu
 
 CONF=/etc/wired-boot.conf
@@ -123,7 +125,7 @@ entry() { # entry TITLE KVER CMDLINE
 }
 
 write_limine() { # write_limine KVER... (default first)
-    root="root=PARTUUID=$ROOT_PARTUUID ro rootwait"
+    root="root=${ROOT:-PARTUUID=$ROOT_PARTUUID} ${ROOT_OPTS:-} ro rootwait"
     newest=$1
     tmp="$LIMINE_CONF.new"
     {
@@ -157,7 +159,8 @@ update() {
         return 0
     fi
     . "$CONF"
-    : "${ESP:?missing in $CONF}" "${KERNEL_DIR:?missing in $CONF}" "${LIMINE_CONF:?missing in $CONF}" "${ROOT_PARTUUID:?missing in $CONF}"
+    : "${ESP:?missing in $CONF}" "${KERNEL_DIR:?missing in $CONF}" "${LIMINE_CONF:?missing in $CONF}"
+    [ -n "${ROOT:-}${ROOT_PARTUUID:-}" ] || die "$CONF sets neither ROOT nor ROOT_PARTUUID"
     if [ -z "${WIRED_KERNEL_NO_MOUNTCHECK:-}" ]; then
         mountpoint -q "$ESP" || die "the EFI partition isn't mounted at $ESP"
     fi

@@ -1,0 +1,9 @@
+# Wired Linux (wired-base): elogind runs as a runit service. Whoever asks for logind before
+# it's up (a greeter, NetworkManager...) would otherwise make D-Bus start a second elogind
+# (`elogind --daemon`, the elogind package's own activation file) outside runit, and the
+# service would then fail forever ("already running"). This file wins over /usr/share's:
+# D-Bus asks runit instead.
+[D-BUS Service]
+Name=org.freedesktop.login1
+Exec=/usr/bin/sv start elogind
+User=root

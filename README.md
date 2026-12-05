@@ -6,6 +6,9 @@ boots into a BusyBox live root shell, Arch-style;
 `wired-install` installs Void's `base-system` with xbps, Wired's kernel, the Limine bootloader and,
 if you want one, a desktop (GNOME, KDE Plasma, Xfce, Sway or labwc), and `w` gives you
 pacman-style package management (`w -Syu`). AMD GPUs get the full `amdgpu` driver from boot.
+The installer can put the root on Btrfs (with snapshots before every upgrade) and inside LUKS
+encryption; the live system has Wi-Fi (`wifi`), and everything can also be installed by hand
+(`wired-strap`, `wired-fstab`, `wired-chroot`, `wired-boot`).
 
 Boots on BIOS and UEFI, from a CD or a USB stick (hybrid ISO).
 
@@ -18,16 +21,19 @@ sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
                  cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates zstd
 # plus Rust: https://rustup.rs
 
-./build.sh            # -> out/wired-linux-0.9.0.iso
+./build.sh            # -> out/wired-linux-0.9.1.iso
 ./build.sh run        # build + boot in QEMU (KVM=1 ./build.sh run for speed)
 KERNEL=7.4 ./build.sh # a series (its newest stable release, 7.3 by default) or exact: KERNEL=7.3.5
 LINUX_FIRMWARE=20261110 ./build.sh   # pin a linux-firmware tag (default: latest)
 ```
 
 The first build clones and compiles the kernel (~20–40 min depending on your CPU), Limine,
-e2fsprogs and a static xbps (with a minimal libarchive), and fetches the `amdgpu/` firmware from
-linux-firmware (a sparse clone of just that folder). Everything is cached, so later builds
-only redo what changed. The installer needs internet access (it downloads Void packages).
+e2fsprogs and a static xbps (with a minimal libarchive), fetches the firmware the live system
+needs from linux-firmware (a sparse clone: `amdgpu/` and the Wi-Fi folders), and downloads a few
+Void packages for the live system: `wpa_supplicant`, `iw`, `cryptsetup`, `btrfs-progs` and
+`util-linux` (only their programs and libraries go in, next to BusyBox). Everything is cached, so
+later builds only redo what changed. The installer needs internet access (it downloads Void
+packages): a cable, or Wi-Fi with `wifi`.
 
 ## Try it in QEMU (with a disk to install to)
 
@@ -35,7 +41,7 @@ only redo what changed. The installer needs internet access (it downloads Void p
 truncate -s 8G disk.img
 # UEFI (needs the ovmf package); drop -bios ... for BIOS
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd \
-    -cdrom out/wired-linux-0.9.0.iso -drive file=disk.img,format=raw
+    -cdrom out/wired-linux-0.9.1.iso -drive file=disk.img,format=raw
 # in the live shell:  wired-install
 # then boot the installed system without the ISO:
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
@@ -49,7 +55,7 @@ follows your host pointer (the default PS/2 mouse only moves after Ctrl+Alt+G gr
 ## Flash to a USB stick
 
 ```sh
-sudo dd if=out/wired-linux-0.9.0.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=out/wired-linux-0.9.1.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 (or just drop the .iso on a Ventoy stick)
 
@@ -64,9 +70,12 @@ A Rust TUI (ratatui). Everything is editable from one settings screen:
 | Install mode | erase the disk / use free space / use an existing partition |
 | Boot mode | UEFI + BIOS |
 | EFI partition size | 512 MiB |
-| Swap size | none |
+| Filesystem | ext4 (or Btrfs: subvolumes + snapshots) |
+| Encryption | off (or LUKS2 with a passphrase) |
+| Swap | zram (or a swap file, a partition, none) |
 | Mirror | `repo-fastly.voidlinux.org` (+ other tier-1 mirrors, or a custom URL) |
 | Desktop | GNOME (or KDE Plasma, Xfce, Sway, labwc, none) |
+| Steam | no (yes: Void's nonfree + multilib repositories, Steam, 32-bit Mesa) |
 | Extra packages | none (e.g. `nvim git htop`) |
 | Hostname | `wired` |
 | Timezone | UTC |
@@ -92,10 +101,11 @@ XDG autostart, `/etc/sway/config.d/50-wired.conf` or `/etc/xdg/labwc/autostart`.
 in a second xbps run after the base system, so a failure there is easy to tell apart.
 
 elogind runs only as its runit service. Void's elogind can also be started by whoever asks for
-it first: by D-Bus activation (`/etc/dbus-1/system-services/org.freedesktop.login1.service`
-now asks runit instead) or by a PAM session that opens before elogind is up. greetd starts
-with no wait, so for Sway and labwc its service lives in `/etc/sv/wired-greetd` (still named
-`greetd` for `sv`) and starts greetd only once elogind is on the bus.
+it first: by D-Bus activation (wired-base's `/etc/dbus-1/system-services/org.freedesktop.login1.service`
+asks runit instead) or by a PAM session that opens before elogind is up. greetd starts with no
+wait, so for Sway and labwc its service is wired-base's `/etc/sv/wired-greetd` (still named
+`greetd` for `sv`), which starts greetd only once elogind is on the bus. Sway/labwc systems
+installed before 0.9.0 switch to it at their next boot (`/etc/runit/core-services/90-wired.sh`).
 
 ### Install modes
 
@@ -113,9 +123,26 @@ entries, so you can always get back.
 
 `wired-install` never shrinks partitions: free up space first (GParted from any live USB).
 
+### Filesystem, encryption, swap
+
+- **ext4** or **Btrfs**. Btrfs gets subvolumes `@` (`/`), `@home` (`/home`) and `@snapshots`
+  (`/.snapshots`), zstd compression and `noatime`; see [Snapshots](#snapshots-btrfs).
+- **Encryption**: the root partition becomes LUKS2 (argon2id) with the filesystem inside. The
+  passphrase is asked at every boot by the initramfs, before anything else (with your keyboard
+  layout). The EFI partition (Limine, kernels) stays readable, as it must. There's no way back
+  in without the passphrase.
+- **Swap**: *zram* (default) is a compressed swap device in RAM, half the RAM's size: nothing on
+  disk, and fast (the `wired-zram` service; settings in `/etc/sv/wired-zram/conf`). A *swap
+  file* lives on the root filesystem, so it's encrypted along with it (`/swapfile`, or
+  `/swap/swapfile` in its own Btrfs subvolume, outside the snapshots). A *partition* is only
+  offered when erasing the disk, and not with encryption (it wouldn't be encrypted).
+- **Steam** enables Void's `nonfree` and `multilib` repositories (from the chosen mirror, in
+  `/etc/xbps.d/`) and installs `steam` with the 32-bit libraries and Mesa drivers games need.
+
 What it does (erase mode):
 
-1. GPT: BIOS boot 1 MiB + ESP FAT32 (`/boot`) + optional swap + ext4 root
+1. GPT: BIOS boot 1 MiB + ESP FAT32 (`/boot`) + optional swap + root (ext4 or Btrfs, optionally
+   inside LUKS2); a swap file if chosen
 2. `xbps-install -S -r /mnt base-system dracut <extras>` from the chosen Void mirror, plus the
    firmware this machine needs: `linux-firmware-network` always (wired NICs, Wi-Fi, Bluetooth),
    `-amd`, `-intel`, `-nvidia`, `-broadcom` when such a GPU/CPU/Wi-Fi card is there. Void's own
@@ -123,23 +150,25 @@ What it does (erase mode):
    `/usr/share/xbps.d/10-wired-ignore.conf` (written before the first xbps run, then owned by
    `wired-base`)
 3. The desktop's packages, in their own `xbps-install` run
-4. **Limine** (UEFI fallback path `EFI/BOOT/BOOTX64.EFI` + BIOS stages) booting `vmlinuz-wired`
-   with `initramfs-wired.img`
+4. **Limine** (UEFI fallback path `EFI/BOOT/BOOTX64.EFI` + BIOS stages)
 5. Void-style config: `/etc/fstab` (UUIDs), hostname, `/etc/localtime`, `KEYMAP` in `/etc/rc.conf`,
    locale in `/etc/locale.conf` + `/etc/default/libc-locales`, runit services (`dhcpcd`, gettys),
    `%wheel` in sudoers; the desktop's services (display manager, dbus, elogind, NetworkManager)
 6. Users (SHA-512 passwords), then `xbps-reconfigure -fa` inside the new system
 7. The `linux-wired` and `wired-base` packages from the ISO's local repository, `/etc/wired-boot.conf`,
-   then `wired-kernel`: kernel + host-only initramfs (dracut) on the ESP and `limine.conf`
+   then `wired-kernel`: kernel + host-only initramfs (dracut, with `crypt`/`btrfs` when the root
+   needs them) on the ESP and `limine.conf`; then wired-base's services (`wired-zram`,
+   `wired-wifi`, greetd)
 8. `/etc/wired-release`: this machine's desktop (the Wired version itself comes from `wired-base`)
 
 ### What wired-base owns
 
 Everything Wired adds on top of Void that should follow updates is in the `wired-base` package,
 so `w -Syu` brings it to installed systems: `w`, `fetch` and the login `fetch`
-(`/etc/profile.d/wired.sh`), `wired-kernel` and dracut's settings, the Wired version
-(`/usr/lib/wired-release`), the `ignorepkg` list and the Wired repository with its signing key
-(`/usr/share/xbps.d/`, `/var/db/xbps/keys/`). To change one of the xbps files, copy it to
+(`/etc/profile.d/wired.sh`), `wired-kernel` and dracut's settings, `wired-snapshot`, `wifi`, the
+Wired version (`/usr/lib/wired-release`), the `ignorepkg` list and the Wired repository with its
+signing key (`/usr/share/xbps.d/`, `/var/db/xbps/keys/`), and runit services: `wired-zram`,
+`wired-wifi` and `wired-greetd` (enabled by the installer when they apply). To change one of the xbps files, copy it to
 `/etc/xbps.d/` under the same name: that copy wins. (Installs from before 0.8.2 had generated
 copies there; `wired-base` removes them so its own take effect.) The installer itself only lives
 on the ISO.
@@ -160,7 +189,9 @@ that create input devices are **modules**: `amdgpu`, `usbhid`/`hid-generic`, `ps
   everything in, and a mouse sometimes went unnoticed by GNOME until it was replugged.)
 - **Live ISO**: no udev, so `rcS` loads the module named by every device's `modalias` with BusyBox
   `modprobe`, and `mdev` does the same for anything plugged in later. The whole `amdgpu/` firmware
-  set (zstd-compressed, ~30 MB) is in the live system, so any AMD card works right away.
+  set (zstd-compressed, ~30 MB) is in the live system, so any AMD card works right away, and so
+  is the firmware the Wi-Fi drivers declare (`modinfo -F firmware`), picked from linux-firmware
+  at build time.
 
 ### Kernel updates
 
@@ -193,12 +224,13 @@ touch the boot menu without dracut, and warns about a GPU whose firmware package
 ### Publishing packages
 
 `build.sh` leaves the packages in `out/repo/x86_64/` (`linux-wired-<version>_<rev>`,
-`wired-base-<Wired version>_1`) and also ships them in the ISO. `./build.sh publish` copies them
+`wired-base-<Wired version>_<rev>`) and also ships them in the ISO. `./build.sh publish` copies them
 to `~/wired/repo/x86_64/` and runs `~/wired/publish-repo.sh`, which indexes, signs (with the
 private key, kept out of this tree) and uploads them to R2; `REPO_DIR` and `PUBLISH_SCRIPT`
 override those paths. The static `xbps-rindex` from the build goes first in `PATH`, so the host
 doesn't need xbps. When only the kernel config changed, bump that kernel version's revision in
-`kernel/revisions` (e.g. `7.3.7=2`), so installed systems see an update.
+`kernel/revisions` (e.g. `7.3.7=2`), so installed systems see an update; for a `wired-base` fix
+without a new Wired version, bump `packages/wired-base/revisions` (e.g. `0.9.1=2`).
 
 ## Unattended install and automated tests
 
@@ -216,7 +248,11 @@ hostname = "wired"
 timezone = "America/Sao_Paulo"
 locale = "en_US.UTF-8"
 keymap = "us"
-# also: mirror, esp_mib, swap_mib, packages, kernel_params, selftest
+filesystem = "btrfs"        # ext4 | btrfs
+encrypt = true              # LUKS2, with encrypt_password = "..."
+swap = "zram"               # zram | file | partition | none (file/partition: swap_mib = 4096)
+steam = false
+# also: mirror, esp_mib, packages, kernel_params, selftest
 ```
 
 Every install, interactive or not, logs to `/tmp/wired-install.log` in the live system (read it
@@ -225,20 +261,66 @@ there after a failure) and leaves a copy in the installed system's `/var/log/wir
 **`test/run.sh`** tests a whole install in QEMU with nobody at the keyboard:
 
 1. boots the newest ISO in `out/` with an `install.conf` handed over through QEMU's `fw_cfg`; the
-   live system's `rcS` finds it, installs on a blank virtio disk and powers off;
-2. boots the installed disk; `selftest = true` made the installer add a one-shot runit service
-   that waits for the network, checks every enabled service is running, prints
+   live system's `rcS` finds it, checks that its Void programs run (`WIRED-LIVE`), installs on a
+   blank virtio disk and powers off;
+2. boots the installed disk, typing the LUKS passphrase on the serial console when it's asked;
+   `selftest = true` made the installer add a one-shot runit service that waits for the network,
+   checks every enabled service, the root filesystem, swap, a Btrfs snapshot, Steam..., prints
    `WIRED-SELFTEST: PASS` (or `FAIL` with what failed) on the serial port and powers off.
 
 ```sh
-test/run.sh              # UEFI, no desktop: the quick one
-test/run.sh bios gnome   # firmware uefi | bios, any desktop
-test/run.sh all          # uefi/none, bios/none, uefi/gnome, uefi/sway
+test/run.sh                         # UEFI, no desktop: the quick one
+test/run.sh bios gnome              # firmware uefi | bios, any desktop
+test/run.sh uefi none btrfs,luks    # options: btrfs luks zram file partition noswap steam
+test/run.sh disks                   # the disk options without a desktop
+test/run.sh all                     # every desktop, both firmwares, the disk options, Steam
 ```
 
-Needs KVM and QEMU (+ OVMF for UEFI). Logs and disks go to `test/logs/<firmware>-<desktop>/`
-(`install.log`, `boot.log`); the exit code says whether everything passed. Each case downloads
-its packages from the Void mirror, so a desktop case takes a while.
+Needs KVM and QEMU (+ OVMF for UEFI). Logs and disks go to `test/logs/<case>/` (`install.log`,
+`boot.log`); the exit code says whether everything passed. Each case downloads its packages from
+the Void mirror, so a desktop case takes a while. The serial console is shown live; `SHOW=1`
+opens the VM's screen too.
+
+## Wi-Fi
+
+The live system has the Wi-Fi drivers and the firmware they ask for (Intel, Qualcomm/Atheros,
+MediaTek, Realtek, Broadcom), with `wpa_supplicant`:
+
+```sh
+wifi                          # networks in range
+wifi connect "Home"           # asks for the password (WPA2/WPA3); the network is saved
+wifi status                   # wifi forget "Home"
+```
+
+`wired-install` carries the saved networks over: into NetworkManager's connections (GNOME, KDE,
+Xfce) or into `/etc/wpa_supplicant/wpa_supplicant.conf` for the `wired-wifi` service (Sway,
+labwc, console), where the same `wifi` command works afterwards (`sudo wifi connect ...`).
+
+## Snapshots (Btrfs)
+
+With Btrfs, `w -Syu` takes a read-only snapshot of `/` before upgrading (only when there's
+something to upgrade; the newest 5 automatic ones are kept). `/home` is a subvolume of its own,
+so snapshots and rollbacks never touch your files.
+
+```sh
+wired-snapshot                      # list
+sudo wired-snapshot create "before trying X"
+sudo wired-snapshot rollback 2026-12-05_21-30-00   # that snapshot boots from the next reboot
+sudo wired-snapshot delete 2026-12-05_21-30-00
+```
+
+A rollback keeps the running system as a snapshot too (`...-before-rollback`), so it can be
+undone, and rewrites the boot menu for the kernels in the snapshot. If the system doesn't boot at
+all, the *previous kernel* entry is the first thing to try; from the live ISO, a rollback is
+renaming subvolumes by hand: mount the Btrfs top level (`mount -o subvolid=5`), move `@` away and
+`btrfs subvolume snapshot @snapshots/<name> @`.
+
+## Manual install (CLI)
+
+Everything `wired-install` does can be done by hand from the live shell, Arch/Gentoo-style:
+partition with `cfdisk`/`fdisk`/`sfdisk`, format, mount, then `wired-strap` (base system +
+Wired's kernel and tools), `wired-fstab`, `wired-chroot`, `wired-boot` (Limine + kernel +
+initramfs). The step-by-step guide, with Btrfs and LUKS variants: [docs/manual-install.md](docs/manual-install.md).
 
 ## w (package manager)
 
@@ -289,7 +371,8 @@ Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` 
 | `installer/` | `wired-install` source (Rust) |
 | `repo/` | Wired's package repository: URL + public signing key |
 | `packages/linux-wired/` | the kernel package's hooks (run `wired-kernel` after install/removal) |
-| `packages/wired-base/` | `wired-kernel`, dracut and xbps settings, login fetch; packaged with `w` and `fetch` |
+| `packages/wired-base/` | `wired-kernel`, `wired-snapshot`, runit services, dracut/xbps/D-Bus settings, login fetch; packaged with `w`, `fetch` and `wifi` |
+| `packages/wired-base/revisions` | `wired-base` revision per Wired version (bump for a fix without a new version) |
 | `vm.sh` | test VM: `./vm.sh new` (fresh disk + ISO), `./vm.sh` (boot the install) |
 | `test/run.sh` | automated install + first-boot test in QEMU (unattended, serial-port reports) |
 | `installer/src/auto.rs` | `wired-install --config`: the unattended install |
@@ -299,6 +382,9 @@ Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` 
 | `overlay/etc/inittab` | live system: auto-login shells on tty1, tty2 and ttyS0 |
 | `overlay/etc/os-release` | name and version — rename the distro here |
 | `overlay/usr/bin/fetch` | system info screen |
+| `overlay/usr/bin/wifi` | Wi-Fi without NetworkManager (live system, and in `wired-base`) |
+| `overlay/usr/bin/wired-strap`, `wired-fstab`, `wired-chroot`, `wired-boot` | manual install tools (live system) |
+| `docs/manual-install.md` | the manual install guide |
 
 Need another driver? Add its `CONFIG_...=m` line (or `=y` if boot needs it) to
 `kernel/wired.config` and rebuild.
@@ -321,8 +407,9 @@ For a menu: `make -C kernel-src/linux-7.3 menuconfig`.
   UDF, SquashFS, ISO9660; dm-crypt (LUKS), zram
 - Virtualization and containers: KVM (Intel/AMD), vhost, VFIO, bridges/veth, overlayfs, nftables
   NAT; NTSYNC for Wine/Proton
-- ~300 BusyBox tools: vi, top, ip, ping, wget, fdisk, mount, tar, httpd, telnet...
+- ~300 BusyBox tools: vi, top, ip, ping, wget, mount, tar, httpd, telnet... + from Void:
+  wpa_supplicant, iw, cryptsetup, btrfs-progs, util-linux's sfdisk/fdisk/cfdisk/lsblk/blkid
 - Installed system: Void's base (runit, glibc, bash, eudev, dhcpcd, sudo...), your desktop of
   choice + anything from Void's repositories through `w`
-- Not yet: Wi-Fi in the live ISO (install over a cable), Intel SOF audio on recent laptops,
-  NVIDIA's proprietary driver (Wired's kernel has no headers package for DKMS)
+- Not yet: Intel SOF audio on recent laptops, NVIDIA's proprietary driver (Wired's kernel has no
+  headers package for DKMS), hibernation

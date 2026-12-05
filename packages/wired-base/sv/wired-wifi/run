@@ -1,0 +1,20 @@
+#!/bin/sh
+# Wi-Fi without NetworkManager (Wired Linux, wired-base): wpa_supplicant on every wireless
+# interface, with the networks in /etc/wpa_supplicant/wpa_supplicant.conf (the `wifi` command
+# writes them); dhcpcd takes care of the address. Idles when there's nothing to do: `wifi`
+# restarts it after adding a network or when an adapter shows up.
+exec 2>&1
+# Void's runit has `pause`; sleep is the fallback
+idle() { command -v pause >/dev/null && exec pause; exec sleep infinity; }
+conf=/etc/wpa_supplicant/wpa_supplicant.conf
+set --
+for d in /sys/class/net/*/wireless; do
+    [ -d "$d" ] || continue
+    i=${d%/wireless}; i=${i##*/}
+    [ $# -gt 0 ] && set -- "$@" -N
+    set -- "$@" -i "$i" -c "$conf"
+done
+if [ $# -eq 0 ] || [ ! -s "$conf" ] || ! command -v wpa_supplicant >/dev/null; then
+    idle
+fi
+exec wpa_supplicant -s -D nl80211,wext "$@"

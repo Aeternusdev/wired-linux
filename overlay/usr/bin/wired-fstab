@@ -1,0 +1,40 @@
+#!/bin/sh
+# wired-fstab — print fstab lines for everything mounted under ROOT, by UUID, plus the active
+# swaps (like Arch's genfstab).
+#
+#   wired-fstab /mnt >> /mnt/etc/fstab
+set -eu
+case "${1:-}" in -h|--help) sed -n '2,/^set -eu/{/^set -eu/d; s/^# \{0,1\}//; p}' "$0"; exit 0 ;; esac
+root=${1:?usage: wired-fstab ROOT}
+root=$(cd "$root" && pwd)
+printf '# <device>                                  <mount>  <type>  <options>              <dump> <pass>\n'
+while read -r dev dir type opts _; do
+    case "$dir" in "$root"|"$root"/*) ;; *) continue ;; esac
+    case "$type" in proc|sysfs|devtmpfs|devpts|tmpfs|efivarfs|cgroup*|securityfs|debugfs) continue ;; esac
+    target=${dir#"$root"}
+    target=${target:-/}
+    uuid=$(blkid -s UUID -o value "$dev" 2>/dev/null || true)
+    spec=${uuid:+UUID=$uuid}
+    spec=${spec:-$dev}
+    case "$type" in
+        vfat) o=defaults,umask=0077 pass=2 ;;
+        btrfs)
+            o=$(printf '%s\n' "$opts" | tr ',' '\n' | grep -E '^(subvol=|compress|noatime)' | tr '\n' ',' | sed 's/,$//')
+            o=${o:-defaults} pass=0 ;;
+        *) o=defaults pass=2 ;;
+    esac
+    [ "$target" = / ] && [ "$type" != btrfs ] && pass=1
+    printf '%-45s %-8s %-7s %-22s 0      %s\n' "$spec" "$target" "$type" "$o" "$pass"
+done < /proc/mounts
+sed 1d /proc/swaps | while read -r name kind _; do
+    case "$name" in /dev/zram*) continue ;; esac
+    if [ "$kind" = file ]; then
+        case "$name" in "$root"/*) spec=${name#"$root"} ;; *) continue ;; esac
+    else
+        uuid=$(blkid -s UUID -o value "$name" 2>/dev/null || true)
+        spec=${uuid:+UUID=$uuid}
+        spec=${spec:-$name}
+    fi
+    printf '%-45s %-8s %-7s %-22s 0      0\n' "$spec" none swap sw
+done
+printf '%-45s %-8s %-7s %-22s 0      0\n' tmpfs /tmp tmpfs defaults,nosuid,nodev

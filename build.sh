@@ -6,8 +6,9 @@
 #             in, GPU and HID input as modules), packaged as linux-wired
 #   packages: linux-wired + wired-base (w, fetch, wired-kernel) -> out/repo/x86_64/,
 #             also shipped in the ISO for wired-install
-#   firmware: amdgpu blobs from linux-firmware, zstd-compressed, for the live system
-#   userland: BusyBox (static)
+#   firmware: amdgpu blobs + what the Wi-Fi drivers declare, from linux-firmware, zstd-compressed
+#   userland: BusyBox (static) + a few Void programs with their glibc (Wi-Fi, cryptsetup,
+#             Btrfs, util-linux's disk tools), cached in cache/live-void
 #   init    : BusyBox init + overlay/etc/init.d/rcS
 #   boot    : GRUB via grub-mkrescue (hybrid ISO: works as CD or USB stick)
 #   install : wired-install (Rust TUI, installer/) -> GPT + ext4 + Limine,
@@ -27,6 +28,8 @@
 #        KERNEL_REV=2 ./build.sh    (one-off linux-wired revision; the usual place for it is
 #                                    kernel/revisions: bump it when only the config changed)
 #        LINUX_FIRMWARE=20261110 ./build.sh   (a linux-firmware tag; default: latest)
+#        BASE_REV=2 ./build.sh      (one-off wired-base revision; usual place: packages/wired-base/revisions)
+#        VOID_MIRROR=https://repo-de.voidlinux.org/current ./build.sh   (for the live system's Void programs)
 #        ./build.sh publish  -> copy the built packages to $REPO_DIR/x86_64 (~/wired/repo) and
 #                               run $PUBLISH_SCRIPT (~/wired/publish-repo.sh): sign + upload
 set -euo pipefail
@@ -68,7 +71,7 @@ if [ "${1:-}" = publish ]; then
     PATH="$ROOT/cache/xbps-static:$PATH" REPO_DIR="$REPO_DIR" exec sh "$PUBLISH_SCRIPT"
 fi
 
-for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd depmod; do
+for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd depmod modinfo readelf realpath; do
     command -v "$tool" >/dev/null || { echo "missing: $tool (see requirements at top of build.sh)"; exit 1; }
 done
 [ -d /usr/lib/grub/i386-pc ]     || { echo "missing: grub-pc-bin (BIOS boot)"; exit 1; }
@@ -191,6 +194,29 @@ if [ ! -d "$CACHE/void-keys" ]; then
     cp "$CACHE"/void-packages/common/repo-keys/*.plist "$CACHE/void-keys/"
 fi
 
+# Void programs for the live system, which is otherwise BusyBox only: Wi-Fi (wpa_supplicant, iw),
+# disk encryption (cryptsetup), Btrfs (btrfs-progs) and util-linux's disk tools (sfdisk, fdisk,
+# cfdisk, lsblk, blkid...). The packages + dependencies are only downloaded (signatures checked
+# against Void's keys) and unpacked here; the rootfs step copies the programs it needs and their
+# libraries. Change the list and the next build fetches again.
+VOID_MIRROR=${VOID_MIRROR:-https://repo-fastly.voidlinux.org/current}
+LIVE_VOID_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses-base"
+LIVE_VOID="$CACHE/live-void"
+if [ "$(cat "$LIVE_VOID/.pkgs" 2>/dev/null)" != "$LIVE_VOID_PKGS" ]; then
+    log "Fetching Void packages for the live system: $LIVE_VOID_PKGS"
+    rm -rf "$LIVE_VOID"
+    mkdir -p "$LIVE_VOID/db/var/db/xbps/keys" "$LIVE_VOID/pkgs" "$LIVE_VOID/files"
+    cp "$CACHE"/void-keys/*.plist "$LIVE_VOID/db/var/db/xbps/keys/"
+    # shellcheck disable=SC2086
+    XBPS_ARCH=x86_64 SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+        "$CACHE/xbps-static/xbps-install" -S -D -y -r "$LIVE_VOID/db" -c "$LIVE_VOID/pkgs" \
+        -R "$VOID_MIRROR" $LIVE_VOID_PKGS
+    for p in "$LIVE_VOID"/pkgs/*.xbps; do
+        tar -xf "$p" -C "$LIVE_VOID/files"
+    done
+    echo "$LIVE_VOID_PKGS" > "$LIVE_VOID/.pkgs"
+fi
+
 if [ ! -f "$CACHE/fw/LICENSE.amdgpu" ]; then
     # Only amdgpu/ is checked out (blobless sparse clone). The blobs are zstd-compressed
     # like distros ship them (CONFIG_FW_LOADER_COMPRESS_ZSTD): ~30 MB instead of ~90 MB
@@ -291,7 +317,8 @@ XB="$CACHE/xbps-static"
 KPKGVER=$(make -C "$KSRC" -s kernelversion)
 KERNEL_REV=${KERNEL_REV:-$(sed -n "s/^$KPKGVER=//p" kernel/revisions 2>/dev/null | tail -n 1)}
 KPKG="linux-wired-${KPKGVER}_${KERNEL_REV:-1}"
-BPKG="wired-base-${VERSION_ID}_1"
+BASE_REV=${BASE_REV:-$(sed -n "s/^$VERSION_ID=//p" packages/wired-base/revisions 2>/dev/null | tail -n 1)}
+BPKG="wired-base-${VERSION_ID}_${BASE_REV:-1}"
 log "Packaging $KPKG and $BPKG"
 mkdir -p "$PKGS" "$WORK/pkg/linux" "$WORK/pkg/base"
 rm -f "$PKGS"/linux-wired-*.xbps "$PKGS"/wired-base-*.xbps "$PKGS"/*-repodata
@@ -313,6 +340,24 @@ install -Dm644 packages/wired-base/dracut.conf  "$B/usr/lib/dracut/dracut.conf.d
 install -Dm644 packages/wired-base/profile.sh   "$B/etc/profile.d/wired.sh"
 install -Dm644 packages/wired-base/10-wired-ignore.conf "$B/usr/share/xbps.d/10-wired-ignore.conf"
 install -m755  packages/wired-base/INSTALL      "$B/INSTALL"
+install -Dm755 packages/wired-base/wired-snapshot "$B/usr/bin/wired-snapshot"
+install -Dm755 overlay/usr/bin/wifi             "$B/usr/local/bin/wifi"
+# elogind only as a runit service: D-Bus activation asks runit, greetd waits for elogind
+install -Dm644 packages/wired-base/login1.service "$B/etc/dbus-1/system-services/org.freedesktop.login1.service"
+install -Dm644 packages/wired-base/core-services.sh "$B/etc/runit/core-services/90-wired.sh"
+# runit services (enabled by wired-install as needed); their state lives in /run, like Void's
+# (wired-greetd keeps greetd's names: it replaces Void's greetd service, see its run script)
+for sv in wired-greetd wired-zram wired-wifi; do
+    for f in packages/wired-base/sv/$sv/*; do
+        if [ -f "$f" ]; then install -Dm755 "$f" "$B/etc/sv/$sv/${f##*/}"; fi
+    done
+    state=$sv
+    if [ "$sv" = wired-greetd ]; then state=greetd; fi
+    ln -sf "/run/runit/supervise.$state" "$B/etc/sv/$sv/supervise"
+done
+install -Dm755 packages/wired-base/sv/wired-greetd/log/run "$B/etc/sv/wired-greetd/log/run"
+ln -sf /run/runit/supervise.greetd-log "$B/etc/sv/wired-greetd/log/supervise"
+chmod 644 "$B/etc/sv/wired-zram/conf"
 printf 'NAME="Wired Linux"\nVERSION_ID=%s\nBASE="Void Linux (glibc)"\n' "$VERSION_ID" > "$B/usr/lib/wired-release"
 if [ -f "$WORK/wired-repo/url" ]; then
     install -Dm644 -t "$B/var/db/xbps/keys" "$WORK"/wired-repo/keys/*.plist
@@ -320,7 +365,8 @@ if [ -f "$WORK/wired-repo/url" ]; then
         "$(cat "$WORK/wired-repo/url")" > "$B/usr/share/xbps.d/20-wired-repo.conf"
 fi
 (cd "$PKGS" && "$XB/xbps-create" -q -A x86_64 -n "$BPKG" \
-    -s "Wired Linux base: w, fetch, wired-kernel, xbps settings" -D "dracut>=0" \
+    -s "Wired Linux base: w, fetch, wired-kernel, wired-snapshot, wifi, services, xbps settings" \
+    -D "dracut>=0" -F "/etc/sv/wired-zram/conf" \
     -l MIT -H https://repo.lainiwakura.cc "$B")
 "$XB/xbps-rindex" -a "$PKGS"/*.xbps >/dev/null
 mkdir -p "$WORK/rootfs" "$WORK/iso/boot/grub" "$ROOT/out"
@@ -332,7 +378,8 @@ mkdir -p "$R"/{bin,sbin,usr/bin,usr/sbin,etc,proc,sys,dev,tmp,run,root,var/log,m
 chmod 1777 "$R/tmp"
 cp -a overlay/. "$R/"
 # scripts must stay executable even if a copy of the repo lost the bits (init can't run rcS)
-chmod 755 "$R/etc/init.d/rcS" "$R/etc/init.d/rcK" "$R/usr/bin/autologin" "$R/usr/bin/fetch"
+chmod 755 "$R/etc/init.d/rcS" "$R/etc/init.d/rcK"
+for f in overlay/usr/bin/*; do chmod 755 "$R/usr/bin/${f##*/}"; done
 
 cp "$(command -v busybox)" "$R/bin/busybox"
 for applet in $("$R/bin/busybox" --list-full); do
@@ -378,6 +425,98 @@ rm -f "$R/lib/modules/$KVER/build" "$R/lib/modules/$KVER/source"
 mkdir -p "$R/lib/firmware"
 cp -r "$CACHE/fw/amdgpu" "$R/lib/firmware/"
 install -m644 "$CACHE/fw/LICENSE.amdgpu" "$R/lib/firmware/LICENSE.amdgpu"
+
+# Void programs (fetched above) + the libraries they need, found through their ELF NEEDED
+# entries. They replace BusyBox's applets of the same name; glibc's loader is reached through
+# /lib64 like on any x86_64 system.
+LV="$LIVE_VOID/files"
+mkdir -p "$R/usr/lib"
+ln -sfn usr/lib "$R/lib64"
+ln -sfn lib "$R/usr/lib64"
+live_deps() {
+    local so
+    for so in $(readelf -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p'); do
+        [ -e "$R/usr/lib/$so" ] && continue
+        [ -e "$LV/usr/lib/$so" ] || { echo "live system: $so (needed by ${1##*/}) isn't in the Void packages"; exit 1; }
+        cp -L "$LV/usr/lib/$so" "$R/usr/lib/$so"
+        live_deps "$R/usr/lib/$so"
+    done
+}
+for prog in wpa_supplicant wpa_cli wpa_passphrase iw cryptsetup mkfs.btrfs btrfs \
+            sfdisk fdisk cfdisk lsblk blkid wipefs findmnt; do
+    src=
+    for d in usr/bin usr/sbin; do
+        if [ -f "$LV/$d/$prog" ]; then src="$LV/$d/$prog"; break; fi
+    done
+    [ -n "$src" ] || { echo "live system: $prog isn't in the Void packages ($LIVE_VOID_PKGS)"; exit 1; }
+    for d in bin sbin usr/bin usr/sbin; do rm -f "$R/$d/$prog"; done    # BusyBox's applet
+    install -m755 "$src" "$R/usr/bin/$prog"
+    live_deps "$R/usr/bin/$prog"
+done
+# glibc's loader (libc.so.6 names it as NEEDED, so it's in /usr/lib already)
+[ -e "$R/usr/lib/ld-linux-x86-64.so.2" ] || cp -L "$LV/usr/lib/ld-linux-x86-64.so.2" "$R/usr/lib/"
+# terminal descriptions for cfdisk (ncurses)
+for t in l/linux v/vt100 v/vt102 v/vt220 x/xterm x/xterm-256color s/screen s/screen-256color; do
+    if [ -f "$LV/usr/share/terminfo/$t" ]; then install -Dm644 "$LV/usr/share/terminfo/$t" "$R/usr/share/terminfo/$t"; fi
+done
+mkdir -p "$R/etc/wpa_supplicant" "$R/run"
+
+# Wi-Fi firmware: what the kernel's wireless drivers declare (modinfo), taken from linux-firmware
+# with WHENCE's links resolved (the file is copied under the name the driver asks for). When a
+# declared iwlwifi API isn't in linux-firmware, the newest older one is taken (the driver falls
+# back to it). zstd-compressed and cached in cache/fw-wifi.
+LF="$CACHE/linux-firmware"
+WIFI_DIRS="intel/iwlwifi ath10k ath11k ath12k rtw88 rtw89 rtlwifi brcm mediatek LICENSES"
+want="$WIFI_DIRS $(git -C "$LF" rev-parse HEAD)"
+if [ "$(cat "$CACHE/fw-wifi/.dirs" 2>/dev/null)" != "$want" ]; then
+    log "Fetching Wi-Fi firmware from linux-firmware ($WIFI_DIRS)"
+    git -C "$LF" sparse-checkout add $WIFI_DIRS ||
+        { echo "couldn't download the Wi-Fi firmware; check your connection and rerun"; exit 1; }
+    rm -rf "$CACHE/fw-wifi"
+    mkdir -p "$CACHE/fw-wifi"
+    echo "$want" > "$CACHE/fw-wifi/.dirs"
+fi
+(cd "$LF" && find . -path ./.git -prune -o -type f -print | sed 's|^\./||' | awk '{print $0, $0}') > "$WORK/fw-map"
+sed -n 's/^Link: \([^ ]*\) -> \(.*\)$/\1 \2/p' "$LF/WHENCE" | while read -r name target; do
+    src=$(realpath -m --relative-to="$LF" "$LF/$(dirname "$name")/$target")
+    if [ -f "$LF/$src" ]; then echo "$name $src"; fi
+done >> "$WORK/fw-map"
+find "$R/lib/modules/$KVER/kernel/drivers/net/wireless" -name '*.ko*' -exec modinfo -F firmware {} \; |
+    sort -u > "$WORK/fw-declared"
+awk '
+    NR == FNR { if (!($1 in src)) { src[$1] = $2; names[++n] = $1 }; next }
+    {
+        p = $0
+        if (p ~ /[*?]/) {                       # a glob, e.g. ath11k/WCN6855/hw2.0/*
+            re = p; gsub(/[.+]/, "\\\\&", re); gsub(/\*/, "[^/]*", re); gsub(/\?/, "[^/]", re)
+            for (i = 1; i <= n; i++) if (names[i] ~ ("^" re "$")) print names[i], src[names[i]]
+        } else if (p in src) {
+            print p, src[p]
+        } else if (match(p, /-[0-9]+\.ucode$/)) {   # iwlwifi: newest older API
+            base = substr(p, 1, RSTART); api = substr(p, RSTART + 1) + 0; best = -1
+            for (i = 1; i <= n; i++) {
+                nm = names[i]
+                if (substr(nm, 1, length(base)) != base) continue
+                v = substr(nm, length(base) + 1)
+                if (v !~ /^[0-9]+\.ucode$/) continue
+                v += 0
+                if (v <= api && v > best) { best = v; pick = nm }
+            }
+            if (best >= 0) print pick, src[pick]
+        }
+    }' "$WORK/fw-map" "$WORK/fw-declared" | sort -u > "$WORK/fw-wifi"
+while read -r name src; do
+    c="$CACHE/fw-wifi/$src.zst"
+    if [ ! -f "$c" ]; then
+        mkdir -p "${c%/*}"
+        zstd -q --check -o "$c" "$LF/$src"
+    fi
+    install -Dm644 "$c" "$R/lib/firmware/$name.zst"
+done < "$WORK/fw-wifi"
+cp -r "$LF/LICENSES" "$R/lib/firmware/"
+install -m644 "$LF/WHENCE" "$R/lib/firmware/WHENCE"
+log "Wi-Fi firmware: $(wc -l < "$WORK/fw-wifi") files, $(du -sh "$R/lib/firmware" | cut -f1) of firmware in the live system"
+install -Dm644 packages/wired-base/10-wired-ignore.conf "$R/usr/lib/wired/10-wired-ignore.conf"   # wired-strap
 install -Dm644 "$CACHE/limine/BOOTX64.EFI"     "$R/usr/lib/wired/limine/BOOTX64.EFI"
 install -Dm644 "$CACHE/limine/limine-bios.sys" "$R/usr/lib/wired/limine/limine-bios.sys"
 mkdir -p "$R/usr/share/keymaps" "$R/usr/share/zoneinfo"

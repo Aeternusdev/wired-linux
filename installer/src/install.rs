@@ -249,6 +249,65 @@ impl Desktop {
     }
 }
 
+/// Root filesystem.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fs {
+    Ext4,
+    /// subvolumes @ (/), @home, @snapshots (+ @swap for a swap file); wired-snapshot
+    Btrfs,
+}
+
+impl Fs {
+    pub const ALL: [Fs; 2] = [Fs::Ext4, Fs::Btrfs];
+    pub fn label(self) -> &'static str {
+        match self {
+            Fs::Ext4 => "ext4",
+            Fs::Btrfs => "btrfs",
+        }
+    }
+    pub fn long_label(self) -> &'static str {
+        match self {
+            Fs::Ext4 => "ext4      simple and proven (default)",
+            Fs::Btrfs => "Btrfs     snapshots of / (before every w -Syu), zstd compression",
+        }
+    }
+}
+
+/// Where swap lives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Swap {
+    /// compressed swap in RAM (wired-zram service): nothing on disk
+    Zram,
+    /// /swapfile (ext4) or /swap/swapfile (Btrfs, its own subvolume)
+    File,
+    /// its own partition (erase mode only; never encrypted)
+    Partition,
+    None,
+}
+
+impl Swap {
+    pub const ALL: [Swap; 4] = [Swap::Zram, Swap::File, Swap::Partition, Swap::None];
+    pub fn long_label(self) -> &'static str {
+        match self {
+            Swap::Zram => "zram          compressed, in RAM (default)",
+            Swap::File => "Swap file     on the root filesystem",
+            Swap::Partition => "Partition     its own partition (erase mode only)",
+            Swap::None => "None",
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            Swap::Zram => "zram",
+            Swap::File => "file",
+            Swap::Partition => "partition",
+            Swap::None => "none",
+        }
+    }
+}
+
+/// The LUKS mapping the root filesystem lives in while installing.
+const LUKS_NAME: &str = "wired-root";
+
 #[derive(Clone, Debug)]
 pub struct User {
     pub name: String,
@@ -270,7 +329,14 @@ pub struct Config {
     pub default_boot: bool,
     pub boot: BootMode,
     pub esp_mib: u64,
+    pub fs: Fs,
+    pub swap: Swap,
+    /// size of the swap file or partition
     pub swap_mib: u64,
+    /// LUKS2 passphrase: the root partition is encrypted
+    pub encrypt: Option<String>,
+    /// Steam + 32-bit graphics libraries (Void's multilib and nonfree repositories)
+    pub steam: bool,
     pub mirror: String,
     pub desktop: Desktop,
     pub packages: String,
@@ -297,7 +363,11 @@ impl Default for Config {
             default_boot: true,
             boot: BootMode::Both,
             esp_mib: 512,
-            swap_mib: 0,
+            fs: Fs::Ext4,
+            swap: Swap::Zram,
+            swap_mib: 4096,
+            encrypt: None,
+            steam: false,
             mirror: MIRRORS[0].0.into(),
             desktop: Desktop::Gnome,
             packages: String::new(),
@@ -327,19 +397,30 @@ impl Config {
             v.push(PlannedPart { label: "BIOS boot", fs: "-", mount: "", mib: 1 });
         }
         v.push(PlannedPart { label: "EFI system", fs: "FAT32", mount: "/boot", mib: self.esp_mib });
-        if self.swap_mib > 0 {
+        if self.swap == Swap::Partition {
             v.push(PlannedPart { label: "Swap", fs: "swap", mount: "[SWAP]", mib: self.swap_mib });
         }
         let used: u64 = v.iter().map(|p| p.mib).sum::<u64>() + 2; // 1 MiB lead-in + GPT backup
         let total = self.disk.as_ref().map(|d| d.size / MIB).unwrap_or(0);
-        v.push(PlannedPart { label: "Root", fs: "ext4", mount: "/", mib: total.saturating_sub(used) });
+        v.push(PlannedPart { label: "Root", fs: self.root_fs_label(), mount: "/", mib: total.saturating_sub(used) });
         v
+    }
+
+    /// "ext4", "LUKS+btrfs"...
+    pub fn root_fs_label(&self) -> &'static str {
+        match (self.encrypt.is_some(), self.fs) {
+            (false, Fs::Ext4) => "ext4",
+            (false, Fs::Btrfs) => "btrfs",
+            (true, Fs::Ext4) => "LUKS+ext4",
+            (true, Fs::Btrfs) => "LUKS+btrfs",
+        }
     }
 
     /// Everything that must be fixed before installing.
     pub fn problems(&self) -> Vec<String> {
         let mut p = Vec::new();
-        let gib = self.desktop.min_root_gib();
+        let file = if self.swap == Swap::File { self.swap_mib.div_ceil(1024) } else { 0 };
+        let gib = self.desktop.min_root_gib() + file;
         let min_root = gib * 1024 * MIB;
         let need = if self.desktop.graphical() { format!(" with {}", self.desktop.label()) } else { String::new() };
         match (&self.disk, self.mode) {
@@ -379,6 +460,18 @@ impl Config {
         }
         if self.root_password.is_none() {
             p.push("set a root password".into());
+        }
+        if self.swap == Swap::Partition && self.mode.shared() {
+            p.push("a swap partition needs 'Erase disk': use zram or a swap file".into());
+        }
+        if self.swap == Swap::Partition && self.encrypt.is_some() {
+            p.push("a swap partition wouldn't be encrypted: use zram or a swap file".into());
+        }
+        if matches!(self.swap, Swap::File | Swap::Partition) && self.swap_mib < 64 {
+            p.push("swap size: at least 64M".into());
+        }
+        if self.steam && !self.desktop.graphical() {
+            p.push("Steam needs a desktop".into());
         }
         p
     }
@@ -464,12 +557,15 @@ impl Installer<'_> {
         let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         self.log(format!("wired-install log — {version}, started at {secs} (Unix time)"));
         self.log(format!(
-            "  disk {} · mode {:?} · boot {} · desktop {} · swap {} MiB",
+            "  disk {} · mode {:?} · boot {} · root {} · swap {}{} · desktop {}{}",
             cfg.disk.as_ref().map(|d| d.path.as_str()).unwrap_or("?"),
             cfg.mode,
             cfg.boot.label(),
+            cfg.root_fs_label(),
+            cfg.swap.key(),
+            if matches!(cfg.swap, Swap::File | Swap::Partition) { format!(" {} MiB", cfg.swap_mib) } else { String::new() },
             cfg.desktop.label(),
-            cfg.swap_mib
+            if cfg.steam { " + Steam" } else { "" }
         ));
         self.log(format!(
             "  host {} · {} · {} · keymap {} · user {}",
@@ -594,12 +690,22 @@ impl Installer<'_> {
             }
             None => None,
         };
+        // the root filesystem goes on the partition, or inside LUKS on it
+        let (root_dev, luks_uuid) = match &cfg.encrypt {
+            Some(pass) => {
+                let uuid = self.luks(&parts.root, pass)?;
+                (format!("/dev/mapper/{LUKS_NAME}"), Some(uuid))
+            }
+            None => (parts.root.clone(), None),
+        };
         let root_uuid = uuid::Uuid::new_v4().to_string();
-        self.sh("/usr/sbin/mke2fs", &["-q", "-F", "-t", "ext4", "-L", "wired", "-U", &root_uuid, &parts.root])?;
+        match cfg.fs {
+            Fs::Ext4 => self.sh("/usr/sbin/mke2fs", &["-q", "-F", "-t", "ext4", "-L", "wired", "-U", &root_uuid, &root_dev])?,
+            Fs::Btrfs => self.sh("mkfs.btrfs", &["-q", "-f", "-L", "wired", "-U", &root_uuid, &root_dev])?,
+        }
 
         self.step(3);
-        fs::create_dir_all(TARGET).ok();
-        self.sh("mount", &["-t", "ext4", &parts.root, TARGET])?;
+        self.mount_root(&root_dev)?;
         fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
         self.sh("mount", &["-t", "vfat", "-o", "umask=0077", &parts.esp, &format!("{TARGET}/boot")])?;
         let free = free_bytes(&format!("{TARGET}/boot"));
@@ -612,12 +718,18 @@ impl Installer<'_> {
                 sys::human(need)
             ));
         }
+        if cfg.swap == Swap::File {
+            self.swap_file()?;
+        }
 
         self.step(4);
         self.bootstrap()?;
 
         self.step(5);
         self.install_desktop()?;
+        if cfg.steam {
+            self.install_steam()?;
+        }
 
         self.step(6);
         // Limine itself; its menu is written by wired-kernel once the kernel package is in
@@ -630,6 +742,7 @@ impl Installer<'_> {
         self.step(7);
         self.configure(&root_uuid, &esp_uuid, swap_uuid.as_deref())?;
         self.desktop_setup()?;
+        self.wifi_networks()?;
         if cfg.selftest {
             self.selftest()?;
         }
@@ -645,7 +758,9 @@ impl Installer<'_> {
         } else {
             self.log("  xbps-reconfigure not found in the new system, skipping");
         }
-        self.install_kernel(&parts)?;
+        self.install_kernel(&parts, &root_uuid, luks_uuid.as_deref())?;
+        // services that come with wired-base, now that it's in
+        self.wired_services()?;
 
         self.step(10);
         self.log("Installation complete.");
@@ -656,16 +771,124 @@ impl Installer<'_> {
         }
         self.umount_pseudo();
         self.sh("sync", &[])?;
-        self.sh("umount", &[&format!("{TARGET}/boot")])?;
-        self.sh("umount", &[TARGET])?;
+        for m in self.mounts() {
+            self.sh("umount", &[&m])?;
+        }
+        if cfg.encrypt.is_some() {
+            self.sh_env("cryptsetup", &["close", LUKS_NAME], &[("DM_DISABLE_UDEV", "1")])?;
+        }
         Ok(())
     }
 
-    /// Best effort after a failure: leave nothing mounted.
+    /// Mount points of the new system, innermost first (for unmounting).
+    fn mounts(&self) -> Vec<String> {
+        let mut v = vec![format!("{TARGET}/boot")];
+        if self.cfg.fs == Fs::Btrfs {
+            if self.cfg.swap == Swap::File {
+                v.push(format!("{TARGET}/swap"));
+            }
+            v.push(format!("{TARGET}/.snapshots"));
+            v.push(format!("{TARGET}/home"));
+        }
+        v.push(TARGET.to_string());
+        v
+    }
+
+    /// Best effort after a failure: leave nothing mounted (or open).
     fn cleanup(&self) {
         self.umount_pseudo();
-        for m in [format!("{TARGET}/boot"), TARGET.to_string()] {
+        for m in self.mounts() {
             let _ = Command::new("umount").arg(&m).stderr(Stdio::null()).status();
+        }
+        if Path::new(&format!("/dev/mapper/{LUKS_NAME}")).exists() {
+            let _ = Command::new("cryptsetup")
+                .args(["close", LUKS_NAME])
+                .env("DM_DISABLE_UDEV", "1")
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    fn sh_env(&self, cmd: &str, args: &[&str], env: &[(&str, &str)]) -> R {
+        self.run_cmd(cmd, args, None, env).map(|_| ())
+    }
+
+    /// LUKS2 on `part` with the passphrase, opened as /dev/mapper/wired-root. Returns its UUID.
+    fn luks(&self, part: &str, pass: &str) -> R<String> {
+        // dm-crypt; without udev in the live system, libdevmapper makes the /dev/mapper nodes itself
+        let _ = self.sh("modprobe", &["dm_crypt"]);
+        let env = [("DM_DISABLE_UDEV", "1")];
+        self.log(format!("  encrypting {part} (LUKS2): the passphrase is asked at every boot"));
+        // the key is the passphrase exactly as typed at boot: no newline
+        self.run_full(
+            "cryptsetup",
+            &["luksFormat", "--type", "luks2", "--batch-mode", "--label", "wired-luks", "--key-file=-", part],
+            Some(pass),
+            &env,
+            true,
+        )?;
+        self.run_full("cryptsetup", &["open", "--key-file=-", part, LUKS_NAME], Some(pass), &env, true)?;
+        let uuid = self.run_cmd("cryptsetup", &["luksUUID", part], None, &env)?.trim().to_string();
+        if uuid.is_empty() {
+            return Err(format!("cryptsetup luksUUID {part} gave nothing"));
+        }
+        Ok(uuid)
+    }
+
+    /// The new root at /mnt. Btrfs: subvolumes @ (/), @home, @snapshots, + @swap for a swap file.
+    fn mount_root(&self, dev: &str) -> R {
+        fs::create_dir_all(TARGET).ok();
+        match self.cfg.fs {
+            Fs::Ext4 => self.sh("mount", &["-t", "ext4", dev, TARGET]),
+            Fs::Btrfs => {
+                self.sh("mount", &["-t", "btrfs", dev, TARGET])?;
+                let mut subvols = vec!["@", "@home", "@snapshots"];
+                if self.cfg.swap == Swap::File {
+                    subvols.push("@swap");
+                }
+                for sv in &subvols {
+                    self.sh("btrfs", &["subvolume", "create", &format!("{TARGET}/{sv}")])?;
+                }
+                self.sh("umount", &[TARGET])?;
+                for (sv, dir) in [("@", ""), ("@home", "/home"), ("@snapshots", "/.snapshots"), ("@swap", "/swap")] {
+                    if !subvols.contains(&sv) {
+                        continue;
+                    }
+                    let at = format!("{TARGET}{dir}");
+                    fs::create_dir_all(&at).map_err(|e| format!("mkdir {at}: {e}"))?;
+                    self.sh("mount", &["-t", "btrfs", "-o", &btrfs_opts(sv), dev, &at])?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The swap file: /swapfile on ext4; on Btrfs /swap/swapfile, in its own subvolume (no
+    /// copy-on-write, never in a snapshot).
+    fn swap_file(&self) -> R {
+        let mib = self.cfg.swap_mib;
+        match self.cfg.fs {
+            Fs::Btrfs => self.sh(
+                "btrfs",
+                &["filesystem", "mkswapfile", "--size", &format!("{mib}m"), &format!("{TARGET}/swap/swapfile")],
+            ),
+            Fs::Ext4 => {
+                let path = format!("{TARGET}/swapfile");
+                self.log(format!("  swap file /swapfile ({})", sys::fmt_mib(mib)));
+                let f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .map_err(|e| format!("{path}: {e}"))?;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+                use std::os::fd::AsRawFd;
+                let len = (mib * MIB) as libc::off_t;
+                if unsafe { libc::fallocate(f.as_raw_fd(), 0, 0, len) } != 0 {
+                    return Err(format!("fallocate {path}: {}", std::io::Error::last_os_error()));
+                }
+                drop(f);
+                self.sh("mkswap", &["-L", "wired-swapfile", &path])
+            }
         }
     }
 
@@ -758,7 +981,7 @@ impl Installer<'_> {
             None
         };
         let (esp_id, _) = add(&mut gpt, "EFI system", Some(cfg.esp_mib), partition_types::EFI, &log)?;
-        let swap_id = if cfg.swap_mib > 0 {
+        let swap_id = if cfg.swap == Swap::Partition {
             Some(add(&mut gpt, "Linux swap", Some(cfg.swap_mib), partition_types::LINUX_SWAP, &log)?.0)
         } else {
             None
@@ -986,6 +1209,17 @@ impl Installer<'_> {
             self.log(format!("  firmware: {p}"));
             pkgs.push(p.into());
         }
+        // what the root filesystem needs in the initramfs and for snapshots
+        if cfg.encrypt.is_some() {
+            pkgs.push("cryptsetup".into());
+        }
+        if cfg.fs == Fs::Btrfs {
+            pkgs.push("btrfs-progs".into());
+        }
+        // Wi-Fi without NetworkManager: the wired-wifi service + the `wifi` command (wired-base)
+        if !cfg.desktop.network_manager() {
+            pkgs.push("wpa_supplicant".into());
+        }
         pkgs.extend(cfg.extra_packages());
         self.xbps_install(&pkgs)
     }
@@ -1027,11 +1261,61 @@ impl Installer<'_> {
         self.xbps_install(&pkgs)
     }
 
+    /// Steam: Void's nonfree and multilib (32-bit) repositories from the chosen mirror, steam and
+    /// the 32-bit libraries it needs. 32-bit Vulkan drivers are a separate run that only warns.
+    fn install_steam(&self) -> R {
+        let mirror = self.cfg.mirror.trim_end_matches('/');
+        self.log("  Steam: enabling Void's nonfree and multilib repositories");
+        for (name, path) in [("nonfree", "nonfree"), ("multilib", "multilib"), ("multilib-nonfree", "multilib/nonfree")] {
+            self.write(
+                &format!("/etc/xbps.d/10-repository-{name}.conf"),
+                &format!("# written by wired-install (Steam)\nrepository={mirror}/{path}\n"),
+            )?;
+        }
+        let pkgs: Vec<String> = ["steam", "libgcc-32bit", "libstdc++-32bit", "libdrm-32bit", "libglvnd-32bit", "mesa-dri-32bit"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        self.xbps_install(&pkgs)?;
+        let mut vk = vec!["mesa-vulkan-radeon-32bit".to_string()];
+        if hw::intel_gpu() {
+            vk.push("mesa-vulkan-intel-32bit".into());
+        }
+        if let Err(e) = self.xbps_install(&vk) {
+            self.log(format!("  !! 32-bit Vulkan drivers not installed ({e}); later: w -S {}", vk.join(" ")));
+        }
+        Ok(())
+    }
+
     /// The kernel as a package (linux-wired, with wired-base) from the ISO's local repository,
     /// then the boot settings and a first wired-kernel run: kernel + initramfs on the ESP and
     /// limine.conf. From here on, every linux-wired update does the same through its hooks.
-    fn install_kernel(&self, parts: &Parts) -> R {
+    fn install_kernel(&self, parts: &Parts, root_uuid: &str, luks_uuid: Option<&str>) -> R {
         let cfg = self.cfg;
+        // what the root filesystem needs: dracut modules, and the kernel command line (root= stays
+        // PARTUUID unless the filesystem is inside LUKS)
+        let mut modules = Vec::new();
+        let mut root_opts = Vec::new();
+        if let Some(u) = luks_uuid {
+            modules.push("crypt");
+            root_opts.push(format!("rd.luks.uuid={u}"));
+            // the passphrase prompt in the initramfs uses this keymap
+            self.write("/etc/vconsole.conf", &format!("KEYMAP={}\n", void_keymap(&cfg.keymap)))?;
+        }
+        if cfg.fs == Fs::Btrfs {
+            modules.push("btrfs");
+            root_opts.push("rootflags=subvol=@".into());
+        }
+        if !modules.is_empty() {
+            self.write(
+                "/etc/dracut.conf.d/20-wired-root.conf",
+                &format!(
+                    "# written by wired-install: what the root filesystem needs in the initramfs\nadd_dracutmodules+=\" {} \"\n",
+                    modules.join(" ")
+                ),
+            )?;
+        }
+        let root = if luks_uuid.is_some() { format!("ROOT=UUID={root_uuid}\n") } else { String::new() };
         // installed first: the package hook finds no settings yet and leaves the boot menu alone
         let pkgs = vec!["linux-wired".to_string(), "wired-base".to_string()];
         self.xbps_install_from(&pkgs, Some(WIRED_REPO))?;
@@ -1049,9 +1333,12 @@ impl Installer<'_> {
                  KERNEL_DIR={dir}\n\
                  LIMINE_CONF={conf}\n\
                  ROOT_PARTUUID={}\n\
+                 {root}\
+                 ROOT_OPTS=\"{}\"\n\
                  CMDLINE=\"{}\"\n\
                  TIMEOUT={timeout}\n",
                 parts.root_partuuid,
+                root_opts.join(" "),
                 cfg.kernel_params.trim().replace('"', "")
             ),
         )?;
@@ -1091,10 +1378,25 @@ impl Installer<'_> {
             "# /etc/fstab — written by wired-install\n\
              # <device>                                  <mount>  <type>  <options>              <dump> <pass>\n",
         );
-        fstab += &format!("UUID={root_uuid:<40}  /        ext4    defaults               0      1\n");
+        match cfg.fs {
+            Fs::Ext4 => fstab += &format!("UUID={root_uuid:<40}  /        ext4    defaults               0      1\n"),
+            Fs::Btrfs => {
+                for (sv, dir) in [("@", "/"), ("@home", "/home"), ("@snapshots", "/.snapshots"), ("@swap", "/swap")] {
+                    if sv == "@swap" && cfg.swap != Swap::File {
+                        continue;
+                    }
+                    fstab += &format!("UUID={root_uuid:<40}  {dir:<8} btrfs   {:<22} 0      0\n", btrfs_opts(sv));
+                }
+            }
+        }
         fstab += &format!("UUID={esp_uuid:<40}  /boot    vfat    defaults,umask=0077    0      2\n");
         if let Some(s) = swap_uuid {
             fstab += &format!("UUID={s:<40}  none     swap    sw                     0      0\n");
+        }
+        match (cfg.swap, cfg.fs) {
+            (Swap::File, Fs::Ext4) => fstab += &format!("{:<45}  none     swap    sw                     0      0\n", "/swapfile"),
+            (Swap::File, Fs::Btrfs) => fstab += &format!("{:<45}  none     swap    sw                     0      0\n", "/swap/swapfile"),
+            _ => {}
         }
         fstab += "tmpfs                                       /tmp     tmpfs   defaults,nosuid,nodev  0      0\n";
         self.write("/etc/fstab", &fstab)?;
@@ -1207,19 +1509,7 @@ impl Installer<'_> {
         // seat/session management: elogind (started next to dbus, polkit is dbus-activated)
         self.enable_service("dbus")?;
         self.enable_service("elogind")?;
-        // elogind's package also lets D-Bus start it (`elogind --daemon`) for whoever asks
-        // logind first. When the greeter or NetworkManager asks before the runit service is
-        // up, that copy runs outside runit and the service fails forever ("already running").
-        // /etc/dbus-1/system-services wins over /usr/share: D-Bus asks runit instead.
-        self.write(
-            "/etc/dbus-1/system-services/org.freedesktop.login1.service",
-            "# Wired Linux (wired-install): elogind is a runit service; D-Bus asks runit to start it\n\
-             # rather than starting a second, unsupervised elogind\n\
-             [D-BUS Service]\n\
-             Name=org.freedesktop.login1\n\
-             Exec=/usr/bin/sv start elogind\n\
-             User=root\n",
-        )?;
+        // (wired-base keeps elogind a runit service: /etc/dbus-1/system-services/org.freedesktop.login1.service)
         if d.network_manager() {
             self.enable_service("NetworkManager")?;
         }
@@ -1272,50 +1562,69 @@ impl Installer<'_> {
             _ => {}
         }
         match d.display_manager() {
-            Some("greetd") => self.greetd_service()?,
+            // linked once wired-base is in (wired_services)
+            Some("greetd") => {}
             Some(dm) => self.enable_service(dm)?,
             None => {}
         }
         Ok(())
     }
 
-    /// greetd, started only once elogind is on the bus. Void's own greetd service starts right
-    /// away: the greeter's PAM session (pam_elogind) then launches an elogind of its own,
-    /// before D-Bus is up and outside runit, and Void's elogind service fails forever
-    /// ("already running"). gdm, sddm and lightdm wait for D-Bus, which is enough for them.
-    /// The service keeps its name (`sv restart greetd`); only its directory is Wired's.
-    fn greetd_service(&self) -> R {
-        if !self.exists("/etc/sv/greetd") {
-            self.log("  service greetd not available, skipping");
+    /// Services from wired-base (installed with the kernel): zram swap, Wi-Fi without
+    /// NetworkManager, and greetd from Wired's service directory (it waits for elogind).
+    fn wired_services(&self) -> R {
+        let cfg = self.cfg;
+        if cfg.swap == Swap::Zram {
+            self.enable_service("wired-zram")?;
+        }
+        if !cfg.desktop.network_manager() {
+            self.enable_service("wired-wifi")?;
+        }
+        if cfg.desktop.display_manager() == Some("greetd") {
+            if !self.exists("/etc/sv/greetd") || !self.exists("/etc/sv/wired-greetd") {
+                return Err("greetd's service is missing (greetd or wired-base not installed)".into());
+            }
+            // enabled under greetd's own name: sv status|restart greetd
+            let link = format!("{TARGET}/etc/runit/runsvdir/default/greetd");
+            let _ = fs::remove_file(&link);
+            self.log("  enable service greetd (/etc/sv/wired-greetd: starts once elogind is up)");
+            symlink("/etc/sv/wired-greetd", &link).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Wi-Fi networks saved in the live system (the `wifi` command) go to the new system:
+    /// wpa_supplicant's file without NetworkManager, NetworkManager connections with it.
+    fn wifi_networks(&self) -> R {
+        let live = "/etc/wpa_supplicant/wpa_supplicant.conf";
+        let Ok(text) = fs::read_to_string(live) else { return Ok(()) };
+        let nets = parse_wpa_networks(&text);
+        if nets.is_empty() {
             return Ok(());
         }
-        const DIR: &str = "/etc/sv/wired-greetd";
-        self.write(
-            &format!("{DIR}/run"),
-            "#!/bin/sh\n\
-             # Wired Linux (wired-install): Void's greetd service, started once elogind is up.\n\
-             # Started earlier, the greeter's PAM session would launch its own elogind outside\n\
-             # runit (before D-Bus is up), and the elogind service would fail forever.\n\
-             exec 2>&1\n\
-             sv check dbus >/dev/null || exit 1\n\
-             dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \\\n\
-             \x20   org.freedesktop.DBus.NameHasOwner string:org.freedesktop.login1 2>/dev/null |\n\
-             \x20   grep -q 'boolean true' || exit 1\n\
-             exec greetd\n",
-        )?;
-        self.write(&format!("{DIR}/log/run"), "#!/bin/sh\nexec vlogger -t greetd -p daemon\n")?;
-        for f in ["run", "log/run"] {
-            let full = format!("{TARGET}{DIR}/{f}");
-            fs::set_permissions(&full, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        if !self.cfg.desktop.network_manager() {
+            self.log(format!("  Wi-Fi: {} saved network(s) -> /etc/wpa_supplicant/wpa_supplicant.conf", nets.len()));
+            self.write("/etc/wpa_supplicant/wpa_supplicant.conf", &text)?;
+            return fs::set_permissions(format!("{TARGET}/etc/wpa_supplicant/wpa_supplicant.conf"), fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string());
         }
-        // runit's state in /run, under the same names as Void's greetd service
-        let _ = symlink("/run/runit/supervise.greetd", format!("{TARGET}{DIR}/supervise"));
-        let _ = symlink("/run/runit/supervise.greetd-log", format!("{TARGET}{DIR}/log/supervise"));
-        let link = format!("{TARGET}/etc/runit/runsvdir/default/greetd");
-        fs::create_dir_all(format!("{TARGET}/etc/runit/runsvdir/default")).ok();
-        let _ = fs::remove_file(&link);
-        self.log(format!("  enable service greetd ({DIR})"));
-        symlink(DIR, &link).map_err(|e| e.to_string())
+        for n in &nets {
+            let file: String = n.ssid.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+            let path = format!("/etc/NetworkManager/system-connections/{file}.nmconnection");
+            let mut kf = format!(
+                "[connection]\nid={0}\nuuid={1}\ntype=wifi\n\n[wifi]\nmode=infrastructure\nssid={0}\n\n",
+                n.ssid,
+                uuid::Uuid::new_v4()
+            );
+            if let Some(psk) = &n.psk {
+                kf += &format!("[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n");
+            }
+            kf += "[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n";
+            self.log(format!("  Wi-Fi: \"{}\" -> NetworkManager", n.ssid));
+            self.write(&path, &kf)?;
+            fs::set_permissions(format!("{TARGET}{path}"), fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// One-shot runit service for automated tests: on the first boot it waits for the network,
@@ -1328,6 +1637,19 @@ impl Installer<'_> {
         fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
         // like Void's own services: runit's state lives in /run (/ may still be read-only)
         let _ = symlink("/run/runit/supervise.wired-selftest", format!("{TARGET}/etc/sv/wired-selftest/supervise"));
+        // what this install should have: the self-test checks it
+        let cfg = self.cfg;
+        self.write(
+            "/etc/sv/wired-selftest/expect",
+            &format!(
+                "FS={}\nLUKS={}\nSWAP={}\nSTEAM={}\nDESKTOP=\"{}\"\n",
+                cfg.fs.label(),
+                u8::from(cfg.encrypt.is_some()),
+                cfg.swap.key(),
+                u8::from(cfg.steam),
+                if cfg.desktop.graphical() { cfg.desktop.label() } else { "" }
+            ),
+        )?;
         self.enable_service("wired-selftest")
     }
 
@@ -1470,6 +1792,41 @@ fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool) -> String {
     all
 }
 
+/// Btrfs mount options of a subvolume (the swap file's gets no compression).
+fn btrfs_opts(subvol: &str) -> String {
+    if subvol == "@swap" { "subvol=@swap,noatime".into() } else { format!("subvol={subvol},compress=zstd:1,noatime") }
+}
+
+/// A network from wpa_supplicant.conf: its name and WPA passphrase (or 64-hex key).
+#[derive(Debug, PartialEq)]
+pub struct WifiNet {
+    pub ssid: String,
+    pub psk: Option<String>,
+}
+
+/// The `network={...}` blocks of a wpa_supplicant.conf with a quoted ssid (what `wifi` writes).
+pub fn parse_wpa_networks(text: &str) -> Vec<WifiNet> {
+    let mut out = Vec::new();
+    let mut cur: Option<(Option<String>, Option<String>)> = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("network=") {
+            cur = Some((None, None));
+        } else if line == "}" {
+            if let Some((Some(ssid), psk)) = cur.take() {
+                out.push(WifiNet { ssid, psk });
+            }
+            cur = None;
+        } else if let Some((ssid, psk)) = cur.as_mut() {
+            if let Some(v) = line.strip_prefix("ssid=") {
+                *ssid = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).map(String::from);
+            } else if let Some(v) = line.strip_prefix("psk=") {
+                *psk = Some(v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v).to_string());
+            }
+        }
+    }
+    out
+}
+
 struct Parts {
     bios_index: Option<u32>,
     esp: String,
@@ -1511,4 +1868,35 @@ fn swap_uuid(dev: &str) -> R<String> {
         return Err("mkswap didn't write a UUID".into());
     }
     Ok(uuid::Uuid::from_slice(&b).map_err(|e| e.to_string())?.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wpa_networks() {
+        let text = "ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n\nnetwork={\n\tssid=\"Home Net\"\n\tpsk=\"pa ss#word\"\n\tkey_mgmt=WPA-PSK WPA-PSK-SHA256 SAE\n}\nnetwork={\n\tssid=\"cafe\"\n\tkey_mgmt=NONE\n}\nnetwork={\n\tssid=\"hex\"\n\tpsk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n}\n";
+        let n = parse_wpa_networks(text);
+        assert_eq!(n.len(), 3);
+        assert_eq!(n[0], WifiNet { ssid: "Home Net".into(), psk: Some("pa ss#word".into()) });
+        assert_eq!(n[1], WifiNet { ssid: "cafe".into(), psk: None });
+        assert_eq!(n[2].psk.as_deref().map(str::len), Some(64));
+    }
+
+    #[test]
+    fn plan_and_problems() {
+        let mut c = Config { root_password: Some("x".into()), ..Config::default() };
+        c.encrypt = Some("12345678".into());
+        c.swap = Swap::Partition;
+        assert!(c.problems().iter().any(|p| p.contains("wouldn't be encrypted")));
+        c.swap = Swap::Zram;
+        c.fs = Fs::Btrfs;
+        assert_eq!(c.root_fs_label(), "LUKS+btrfs");
+        assert!(!c.plan().iter().any(|p| p.label == "Swap"));
+        c.steam = true;
+        c.desktop = Desktop::None;
+        assert!(c.problems().iter().any(|p| p.contains("Steam")));
+        assert_eq!(btrfs_opts("@home"), "subvol=@home,compress=zstd:1,noatime");
+    }
 }

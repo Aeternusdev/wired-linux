@@ -37,6 +37,9 @@ find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u |
 # keyboards and mice must work even if an alias didn't resolve
 for m in usbhid hid_generic psmouse; do modprobe -q "$m" 2>/dev/null; done
 
+# cryptsetup's lock directory
+mkdir -p /run/cryptsetup
+
 # System log (read it with: logread)
 syslogd -C64
 klogd
@@ -59,6 +62,13 @@ if [ -r "$autocfg" ]; then
     (
         exec > /dev/ttyS0 2>&1
         echo "WIRED-AUTO: unattended install with /tmp/install.conf"
+        # the Void programs in the live system run (their libraries are all there)
+        bad=
+        for t in "cryptsetup --version" "mkfs.btrfs --version" "btrfs --version" "wpa_supplicant -v" \
+                 "iw --version" "sfdisk --version" "lsblk --version" "blkid --version"; do
+            $t >/dev/null 2>&1 || bad="$bad ${t%% *}"
+        done
+        if [ -n "$bad" ]; then echo "WIRED-LIVE: FAIL$bad"; else echo "WIRED-LIVE: tools OK"; fi
         i=0
         while [ "$i" -lt 60 ] && ! ip route | grep -q '^default'; do
             sleep 1

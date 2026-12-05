@@ -216,6 +216,8 @@ fn plan(o: &Opts) -> Result<(Vec<Step>, bool), String> {
                 if o.has('u') {
                     // xbps must update itself before anything else; w handles it like pacman would
                     steps.push(c.step("Checking for xbps updates...", "@xbps-self", &[], &[]));
+                    // Btrfs systems: a snapshot of / first, if there's anything to upgrade
+                    steps.push(c.step("", "@snapshot", &[], &[]));
                     steps.push(c.step("Starting full system upgrade...", "xbps-install", &["-u"], &[]));
                 }
                 if !t.is_empty() {
@@ -295,6 +297,10 @@ fn run_step(s: &Step, o: &Opts, out: &Out) -> Result<(), i32> {
     if s.prog == "@xbps-self" {
         return update_xbps_first(o, out);
     }
+    if s.prog == "@snapshot" {
+        snapshot_first(o, out);
+        return Ok(());
+    }
     if !s.title.is_empty() {
         out.step(&s.title);
     }
@@ -366,6 +372,35 @@ fn update_xbps_first(o: &Opts, out: &Out) -> Result<(), i32> {
         }
     }
     Ok(())
+}
+
+/// On Btrfs with Wired's layout: `wired-snapshot create --auto` before a system upgrade, only
+/// when there is something to upgrade. A failed snapshot doesn't stop the upgrade.
+fn snapshot_first(o: &Opts, out: &Out) {
+    let tool = "/usr/bin/wired-snapshot";
+    if o.root.is_some() || !std::path::Path::new(tool).exists() {
+        return;
+    }
+    if !Command::new(tool).arg("check").status().is_ok_and(|s| s.success()) {
+        return;
+    }
+    let mut args = Ctx { o }.base("xbps-install");
+    args.retain(|a| a != "-y");
+    args.extend(["-un".to_string()]);
+    let pending = Command::new("xbps-install")
+        .args(&args)
+        .stderr(Stdio::null())
+        .output()
+        .map(|r| r.stdout.iter().any(|b| !b.is_ascii_whitespace()))
+        .unwrap_or(false);
+    if !pending {
+        return;
+    }
+    out.step("Taking a snapshot of / (wired-snapshot)...");
+    let ok = Command::new(tool).args(["create", "--auto", "before w -Syu"]).status().is_ok_and(|s| s.success());
+    if !ok {
+        out.error("the snapshot failed; upgrading anyway");
+    }
 }
 
 fn help() {
@@ -448,7 +483,9 @@ fn main() -> ExitCode {
 
     if o.print_only {
         for s in &steps {
-            if s.prog == "@xbps-self" {
+            if s.prog == "@snapshot" {
+                println!("{}", out.dim("# on Btrfs, if there are updates: wired-snapshot create --auto"));
+            } else if s.prog == "@xbps-self" {
                 println!("{}", out.dim("# if a newer xbps exists: xbps-install -u xbps"));
             } else {
                 println!("{} {}", s.prog, s.args.join(" "));

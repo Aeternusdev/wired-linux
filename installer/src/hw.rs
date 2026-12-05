@@ -27,6 +27,11 @@ pub fn amd_cpu() -> bool {
     fs::read_to_string("/proc/cpuinfo").map(|s| s.contains("AuthenticAMD")).unwrap_or(false)
 }
 
+/// An Intel display controller (i915/xe).
+pub fn intel_gpu() -> bool {
+    !pci("0x8086", "0x03").is_empty()
+}
+
 /// Void firmware packages this machine needs, besides linux-firmware-network (always
 /// installed: Wi-Fi, Bluetooth and NIC blobs for Intel, Atheros, MediaTek, Realtek...).
 pub fn firmware_packages() -> Vec<&'static str> {

@@ -1,0 +1,11 @@
+#!/bin/sh
+# greetd (Wired Linux, wired-base), started once elogind is on the bus. Void's own greetd
+# service starts right away: the greeter's PAM session (pam_elogind) then launches an elogind
+# of its own, before D-Bus is up and outside runit, and the elogind service fails forever
+# ("already running"). Enabled as `greetd`: sv status|restart greetd.
+exec 2>&1
+sv check dbus >/dev/null || exit 1
+dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.NameHasOwner string:org.freedesktop.login1 2>/dev/null |
+    grep -q 'boolean true' || exit 1
+exec greetd

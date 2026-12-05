@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Wired Linux — automated install test in QEMU: nobody at the keyboard, no screen.
+# Wired Linux — automated install tests in QEMU: nobody at the keyboard, no screen.
 #
-#   test/run.sh                  UEFI, no desktop (the quick one, a few minutes)
-#   test/run.sh bios sway        firmware: uefi | bios · desktop: none gnome plasma xfce sway labwc
-#   test/run.sh all              uefi/none, bios/none, uefi/gnome, uefi/sway
+#   test/run.sh                       UEFI, no desktop (the quick one, a few minutes)
+#   test/run.sh bios sway             firmware: uefi | bios · desktop: none gnome plasma xfce sway labwc
+#   test/run.sh uefi none btrfs,luks  + options: btrfs luks zram file partition noswap steam
+#   test/run.sh disks                 the disk options without a desktop (btrfs, LUKS, swap kinds)
+#   test/run.sh all                   everything: every desktop, both firmwares, the disk options
 #
 # For each case:
-#   1. boots the newest ISO in out/ with an install.conf handed over through QEMU's fw_cfg:
-#      the live system installs on a blank 20 GB virtio disk by itself and powers off
-#   2. boots the installed disk: its one-shot self-test (selftest = true) checks that every
-#      enabled service runs and the network is up, reports on the serial port, powers off
-# Logs and disks: test/logs/<firmware>-<desktop>/. Exit code 0 = every case passed.
+#   1. boots the newest ISO in out/ with an install.conf handed over through QEMU's fw_cfg: the
+#      live system checks its own tools, installs on a blank 20 GB virtio disk and powers off
+#   2. boots the installed disk (typing the LUKS passphrase on the serial console when asked):
+#      its one-shot self-test (selftest = true) checks the services, the network, the root
+#      filesystem, swap, snapshots, Steam..., reports on the serial port and powers off
+# Logs and disks: test/logs/<case>/. Exit code 0 = every case passed.
 #
 # The serial console of each VM is shown live (│ lines); SHOW=1 also opens the VM's screen.
 # Env: OVMF=/usr/share/ovmf/OVMF.fd INSTALL_TIMEOUT=3600 BOOT_TIMEOUT=600 (seconds)
@@ -22,39 +25,90 @@ OVMF=${OVMF:-/usr/share/ovmf/OVMF.fd}
 INSTALL_TIMEOUT=${INSTALL_TIMEOUT:-3600}
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-600}
 MIRROR=${MIRROR:-https://repo-fastly.voidlinux.org/current}
+PASSPHRASE=wired-test-luks
 
 log() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
 die() { printf 'test/run.sh: %s\n' "$*" >&2; exit 2; }
 
-# run QEMU in the background and show its serial log live until it exits
-qpid=
-trap '[ -n "$qpid" ] && kill "$qpid" 2>/dev/null' EXIT
+case "${1:-}" in -h|--help) sed -n '2,/^set -euo/{/^set -euo/d; s/^# \{0,1\}//; p}' "$0"; exit 0 ;; esac
+
+# QEMU in the background, its serial port through a pair of pipes: everything it prints goes
+# to SERIAL (shown live), and ANSWER is typed in when a passphrase prompt shows up.
+qpid= cpid=
+trap '[ -n "$qpid" ] && kill "$qpid" 2>/dev/null; [ -n "$cpid" ] && kill "$cpid" 2>/dev/null; true' EXIT
 trap 'exit 130' INT TERM
-vm() {
-    local timeout=$1 serial=$2; shift 2
+vm() { # vm TIMEOUT SERIAL ANSWER QEMU-ARGS...
+    local timeout=$1 serial=$2 answer=$3; shift 3
+    local pipe="${serial%.log}.serial"
+    rm -f "$pipe.in" "$pipe.out"
+    mkfifo "$pipe.in" "$pipe.out"
     : > "$serial"
-    timeout "$timeout" "$@" -serial "file:$serial" &
+    rm -f "${serial%.log}.no-poweroff"
+    timeout "$timeout" "$@" -chardev "pipe,id=ser0,path=$pipe" -serial chardev:ser0 &
     qpid=$!
+    # read-write open: never blocks, never sees EOF; stopped once QEMU is gone
+    cat <>"$pipe.out" >"$serial" &
+    cpid=$!
+    # the VM reported and should power off by itself; if it doesn't within 2 minutes, it's stopped
+    # (and the case fails: the system doesn't shut down)
+    (
+        set +o pipefail
+        tail --pid="$qpid" -n +1 -F "$serial" 2>/dev/null |
+            grep -q -m 1 -E 'WIRED-(SELFTEST: (PASS|FAIL)|INSTALL: (OK|FAIL))' || exit 0
+        for _ in $(seq "${POWEROFF_WAIT:-120}"); do
+            kill -0 "$qpid" 2>/dev/null || exit 0
+            sleep 1
+        done
+        touch "${serial%.log}.no-poweroff"
+        kill "$qpid"
+    ) &
+    if [ -n "$answer" ]; then
+        (
+            set +o pipefail    # tail ends on SIGPIPE once grep has seen the prompt
+            tail --pid="$qpid" -n +1 -F "$serial" 2>/dev/null | grep -q -m 1 -i 'passphrase' &&
+                sleep 2 && printf '%s\n' "$answer" > "$pipe.in"
+        ) &
+    fi
     tail --pid="$qpid" -n +1 -F "$serial" 2>/dev/null |
         sed -u 's/\x1b\[[0-9;=?]*[A-Za-z]//g; s/\r//g; /^[[:space:]]*$/d; s/^/    │ /'
     wait "$qpid" || true
     qpid=
+    sleep 1
+    kill "$cpid" 2>/dev/null || true
+    wait "$cpid" 2>/dev/null || true
+    cpid=
+    rm -f "$pipe.in" "$pipe.out"
 }
-
-case "${1:-}" in -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 
 command -v qemu-system-x86_64 >/dev/null || die "qemu-system-x86_64 not found (sudo apt install qemu-system-x86)"
 [ -w /dev/kvm ] || die "no access to /dev/kvm (are you in the kvm group?)"
 ISO=$(ls -t out/wired-linux-*.iso 2>/dev/null | head -n 1)
 [ -n "$ISO" ] || die "no ISO in out/ — run ./build.sh first"
 
-# one CASE: firmware desktop -> 0 if it passed
+# one case: FIRMWARE DESKTOP [OPTIONS] -> 0 if it passed
 one() {
-    local fw=$1 desktop=$2
-    local dir="test/logs/$fw-$desktop"
+    local fw=$1 desktop=$2 opts=${3:-}
+    local name="$fw-$desktop${opts:+-${opts//,/+}}"
+    local dir="test/logs/$name"
     rm -rf "$dir"
     mkdir -p "$dir"
     truncate -s 20G "$dir/disk.img"
+    local extra="" answer=""
+    for o in ${opts//,/ }; do
+        case "$o" in
+            btrfs) extra+=$'filesystem = "btrfs"\n' ;;
+            luks)  extra+=$'encrypt = true\n'"encrypt_password = \"$PASSPHRASE\""$'\n'
+                   # the passphrase prompt (and everything else) on the serial port
+                   extra+=$'kernel_params = "console=tty0 console=ttyS0,115200"\n'
+                   answer=$PASSPHRASE ;;
+            zram)  extra+=$'swap = "zram"\n' ;;
+            file)  extra+=$'swap = "file"\nswap_mib = 1024\n' ;;
+            partition) extra+=$'swap = "partition"\nswap_mib = 1024\n' ;;
+            noswap) extra+=$'swap = "none"\n' ;;
+            steam) extra+=$'steam = true\n' ;;
+            *) die "unknown option $o (btrfs luks zram file partition noswap steam)" ;;
+        esac
+    done
     cat > "$dir/install.conf" <<EOC
 # test/run.sh — throwaway VM, throwaway passwords
 disk = "/dev/vda"
@@ -66,6 +120,7 @@ hostname = "wired-test"
 timezone = "UTC"
 mirror = "$MIRROR"
 selftest = true
+${extra}
 EOC
     local q=(qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 4G -no-reboot
         -drive "file=$dir/disk.img,format=raw,if=none,id=hd0" -device virtio-blk-pci,drive=hd0,bootindex=2
@@ -76,39 +131,54 @@ EOC
         q+=(-bios "$OVMF")
     fi
 
-    log "[$fw/$desktop] installing from ${ISO##*/} (log: $dir/install.log)"
+    log "[$name] installing from ${ISO##*/} (log: $dir/install.log)"
     local t0=$SECONDS
-    vm "$INSTALL_TIMEOUT" "$dir/install.log" "${q[@]}" \
+    vm "$INSTALL_TIMEOUT" "$dir/install.log" "" "${q[@]}" \
         -drive "file=$ISO,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bootindex=1 \
         -fw_cfg "name=opt/wired/install.conf,file=$dir/install.conf"
+    if [ -e "$dir/install.no-poweroff" ]; then
+        log "[$name] FAIL: the install finished, but the live system didn't power off"
+        return 1
+    fi
+    if grep -q 'WIRED-LIVE: FAIL' "$dir/install.log"; then
+        log "[$name] FAIL: the live system's tools: $(grep -a 'WIRED-LIVE: FAIL' "$dir/install.log" | tr -d '\r')"
+        return 1
+    fi
     if ! grep -q 'WIRED-INSTALL: OK' "$dir/install.log"; then
-        log "[$fw/$desktop] FAIL: install ($((SECONDS - t0)) s) — last lines:"
+        log "[$name] FAIL: install ($((SECONDS - t0)) s) — last lines:"
         tail -n 15 "$dir/install.log" | tr -d '\r' | sed 's/^/    /'
         return 1
     fi
-    log "[$fw/$desktop] installed in $((SECONDS - t0)) s; booting it (log: $dir/boot.log)"
+    log "[$name] installed in $((SECONDS - t0)) s; booting it (log: $dir/boot.log)"
 
     t0=$SECONDS
-    vm "$BOOT_TIMEOUT" "$dir/boot.log" "${q[@]}"
-    tr -d '\r' < "$dir/boot.log" | sed -n '/WIRED-SELFTEST: begin/,/WIRED-SELFTEST: \(PASS\|FAIL\)/p' | sed 's/^/    /'
+    vm "$BOOT_TIMEOUT" "$dir/boot.log" "$answer" "${q[@]}"
+    if [ -e "$dir/boot.no-poweroff" ]; then
+        log "[$name] FAIL: the self-test passed, but the system didn't power off"
+        return 1
+    fi
     if grep -q 'WIRED-SELFTEST: PASS' "$dir/boot.log"; then
-        log "[$fw/$desktop] PASS (first boot: $((SECONDS - t0)) s)"
+        log "[$name] PASS (first boot: $((SECONDS - t0)) s)"
         return 0
     fi
-    grep -q 'WIRED-SELFTEST' "$dir/boot.log" || log "[$fw/$desktop] no self-test report: the installed system didn't come up"
-    log "[$fw/$desktop] FAIL: first boot"
+    grep -q 'WIRED-SELFTEST' "$dir/boot.log" || log "[$name] no self-test report: the installed system didn't come up"
+    log "[$name] FAIL: first boot — $(grep -a 'WIRED-SELFTEST: FAIL' "$dir/boot.log" | tr -d '\r')"
     return 1
 }
 
+DISKS=("uefi none btrfs,luks,file" "bios none btrfs,partition" "uefi none luks" "uefi none noswap")
 cases=()
 case "${1:-uefi}" in
-    all) cases=("uefi none" "bios none" "uefi gnome" "uefi sway") ;;
-    uefi|bios) cases=("${1:-uefi} ${2:-none}") ;;
-    *) die "usage: test/run.sh [uefi|bios] [desktop] | all" ;;
+    all) cases=("uefi none" "bios none" "${DISKS[@]}" "uefi gnome" "uefi plasma" "uefi xfce"
+                "uefi sway steam" "uefi labwc btrfs,luks") ;;
+    disks) cases=("${DISKS[@]}") ;;
+    uefi|bios) cases=("${1:-uefi} ${2:-none} ${3:-}") ;;
+    *) die "usage: test/run.sh [uefi|bios] [desktop] [options] | disks | all  (see --help)" ;;
 esac
 
 passed=0 failed=()
 for c in "${cases[@]}"; do
+    # shellcheck disable=SC2086
     if one $c; then passed=$((passed + 1)); else failed+=("$c"); fi
 done
 echo

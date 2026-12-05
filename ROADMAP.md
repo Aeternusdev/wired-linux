@@ -25,24 +25,32 @@ Without these, Wired can't be called stable.
 
 ## 0.9 — hardware and a trustworthy installer
 
-- [ ] Wi-Fi in the **live ISO** (install without a cable, e.g. `iwctl`) — drivers + firmware for
-      installed systems are done (0.8)
+- [x] Wi-Fi in the **live ISO**: drivers, the firmware they declare, `wpa_supplicant` and `wifi`;
+      saved networks carried over to the installed system *(0.9.1)*
 - [x] Bluetooth, webcams (UVC), game controllers (xpad), USB serial *(0.8)*
 - [x] Intel (i915/xe) and NVIDIA (nouveau) GPUs *(0.8)*
 - [ ] Laptops: suspend/hibernate, backlight, battery, touchpads — drivers in since 0.8; still
       Intel SOF audio, and testing on real laptops
 - [x] KVM, overlayfs and the netfilter bits Docker/Podman need *(0.8)*
 - [x] Save the full install log to `/var/log/wired-install.log` *(0.9.0)*
-- [ ] Encrypted root (LUKS) — dracut already paves the way
-- [ ] Btrfs with snapshots as an option (with the previous-kernel entry, Wired gets hard to break for good)
-- [ ] zram or a swapfile instead of only a swap partition
-- [ ] Steam option in the installer (enables Void's multilib repository)
+- [x] Encrypted root (LUKS2), passphrase at boot from dracut's initramfs *(0.9.1)*
+- [x] Btrfs with snapshots as an option: `wired-snapshot`, automatic before `w -Syu`, rollback *(0.9.1)*
+- [x] zram (default) or a swap file instead of only a swap partition *(0.9.1)*
+- [x] Steam option in the installer (Void's nonfree + multilib repositories) *(0.9.1)*
+- [x] Manual install from the live shell: `wired-strap`, `wired-fstab`, `wired-chroot`,
+      `wired-boot`, util-linux's disk tools, `docs/manual-install.md` *(0.9.1)*
+- [x] `wired-base` revisions (`packages/wired-base/revisions`): fixes without a new Wired version *(0.9.1)*
+- [x] elogind only as a runit service, greetd waits for it (found by the automated tests) *(0.9.0)*
+- [ ] Snapshots in Limine's boot menu (boot a snapshot without the live ISO)
+- [ ] Hibernation (resume from a swap file or partition)
 - [x] Unattended mode: `wired-install --config install.conf` *(0.9.0)*
 
 ## 0.9 — automated testing
 
 - [x] Script: unattended install of the ISO in QEMU, BIOS and UEFI, any desktop, reboot, check the
       system came up (`test/run.sh`) *(0.9.0)*
+- [x] The disk options and Steam in the tests too: Btrfs, LUKS (passphrase typed over the serial
+      port), swap kinds; the live system's tools checked before installing *(0.9.1)*
 - [ ] Run it in GitHub Actions (or before every published ISO)
 - [ ] Real hardware list: nyx (AMD), at least one laptop and one Intel or NVIDIA machine
 

@@ -1,4 +1,4 @@
 # linux-wired package revision per kernel version (default 1). Bump a version's number when
 # only kernel/wired.config changed, so installed systems see an update; new kernel versions
 # start at 1 without an entry here. KERNEL_REV=n ./build.sh overrides it for one build.
-7.3.7=3
+7.3.7=4

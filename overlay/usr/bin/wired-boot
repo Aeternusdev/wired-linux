@@ -1,0 +1,85 @@
+#!/bin/sh
+# wired-boot — make a manually installed Wired Linux bootable: Limine on the EFI partition
+# (and on the disk for BIOS), /etc/wired-boot.conf for the root found at ROOT (plain, Btrfs
+# subvolume @ or inside LUKS), then wired-kernel inside it: kernel + initramfs + boot menu.
+#
+#   wired-boot /mnt                        UEFI (Limine at EFI/BOOT/BOOTX64.EFI, the fallback path)
+#   wired-boot /mnt --bios /dev/sda [N]    + BIOS: Limine in the MBR/GPT of the disk (N: the
+#                                          number of a "BIOS boot" partition on GPT disks)
+#   wired-boot /mnt --params "quiet"       kernel options (default: quiet loglevel=3)
+#
+# The EFI partition must be mounted at ROOT/boot. It works on a partition of Wired's own; to
+# share another system's, use wired-install (it adds a firmware boot entry and a menu).
+set -eu
+case "${1:-}" in -h|--help) sed -n '2,/^set -eu/{/^set -eu/d; s/^# \{0,1\}//; p}' "$0"; exit 0 ;; esac
+msg() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
+die() { printf 'wired-boot: %s\n' "$*" >&2; exit 1; }
+LIMINE=/usr/lib/wired/limine
+
+root=${1:?usage: wired-boot ROOT [--bios DISK [N]] [--params "..."]}
+shift
+bios_disk= bios_part= params="quiet loglevel=3"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --bios)
+            bios_disk=${2:?--bios needs a disk, e.g. /dev/sda}; shift 2
+            case "${1:-}" in [0-9]*) bios_part=$1; shift ;; esac ;;
+        --params) params=${2-}; shift 2 ;;
+        *) die "unknown option $1" ;;
+    esac
+done
+[ "$(id -u)" -eq 0 ] || die "run it as root"
+root=$(cd "$root" && pwd)
+[ -x "$root/usr/bin/wired-kernel" ] || die "no wired-kernel in $root: wired-strap it first"
+[ "$(findmnt -no FSTYPE "$root/boot" 2>/dev/null)" = vfat ] ||
+    die "the EFI partition (FAT32) must be mounted at $root/boot"
+
+# the root: device, filesystem, subvolume, LUKS
+dev=$(findmnt -no SOURCE "$root" | sed 's/\[.*//')
+fstype=$(findmnt -no FSTYPE "$root")
+part=$dev
+root_line= opts= modules=
+if [ "$(lsblk -no TYPE "$dev" | head -n 1)" = crypt ]; then
+    part=/dev/$(lsblk -no PKNAME "$dev" | head -n 1)
+    luks=$(cryptsetup luksUUID "$part")
+    root_line="ROOT=UUID=$(blkid -s UUID -o value "$dev")"
+    opts="rd.luks.uuid=$luks"
+    modules=crypt
+    msg "root inside LUKS ($part, $luks)"
+fi
+if [ "$fstype" = btrfs ]; then
+    sv=$(findmnt -no OPTIONS "$root" | tr ',' '\n' | sed -n 's|^subvol=/\{0,1\}||p')
+    [ -n "$sv" ] && opts="${opts:+$opts }rootflags=subvol=$sv"
+    modules="${modules:+$modules }btrfs"
+fi
+if [ -n "$modules" ]; then
+    mkdir -p "$root/etc/dracut.conf.d"
+    printf '# written by wired-boot: what the root filesystem needs in the initramfs\nadd_dracutmodules+=" %s "\n' \
+        "$modules" > "$root/etc/dracut.conf.d/20-wired-root.conf"
+fi
+partuuid=$(blkid -s PARTUUID -o value "$part")
+[ -n "$partuuid" ] || die "$part has no PARTUUID (is it a partition of a GPT or MBR disk?)"
+
+msg "Limine -> $root/boot"
+install -Dm644 "$LIMINE/BOOTX64.EFI" "$root/boot/EFI/BOOT/BOOTX64.EFI"
+if [ -n "$bios_disk" ]; then
+    install -Dm644 "$LIMINE/limine-bios.sys" "$root/boot/limine/limine-bios.sys"
+    sync
+    # shellcheck disable=SC2086
+    limine bios-install "$bios_disk" $bios_part
+fi
+
+cat > "$root/etc/wired-boot.conf" <<EOC
+# Wired Linux boot settings, read by wired-kernel (run it after editing this file)
+ESP=/boot
+KERNEL_DIR=/boot
+LIMINE_CONF=/boot/limine/limine.conf
+ROOT_PARTUUID=$partuuid
+$root_line
+ROOT_OPTS="$opts"
+CMDLINE="$params"
+TIMEOUT=3
+EOC
+msg "$root/etc/wired-boot.conf written; kernel, initramfs and boot menu:"
+mkdir -p "$root/boot/limine"
+wired-chroot "$root" wired-kernel update

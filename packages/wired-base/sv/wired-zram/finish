@@ -1,0 +1,7 @@
+#!/bin/sh
+# runs when the service stops: no zram swap left behind
+dev=$(cat /run/wired-zram 2>/dev/null || true)
+if [ -n "$dev" ] && grep -q "^$dev " /proc/swaps; then
+    swapoff "$dev" && zramctl --reset "$dev" && rm -f /run/wired-zram
+fi
+exit 0

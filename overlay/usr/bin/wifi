@@ -1,0 +1,195 @@
+#!/bin/sh
+# wifi — Wi-Fi without NetworkManager (Wired Linux): the live system, Sway, labwc, console.
+#
+#   wifi                            the networks in range
+#   wifi connect NAME [PASSWORD]    connect (asks for the password); the network is saved
+#   wifi forget NAME                remove a saved network
+#   wifi status                     the connection and its address
+#
+# Networks are saved in /etc/wpa_supplicant/wpa_supplicant.conf; in the live system,
+# wired-install carries them over to the installed system. GNOME, KDE and Xfce use
+# NetworkManager instead: the desktop's network menu, or nmtui. WIFI_IFACE=wlan1 picks the
+# adapter when there are several.
+set -eu
+
+CONF=/etc/wpa_supplicant/wpa_supplicant.conf
+CTRL=/run/wpa_supplicant
+DHCP_SCRIPT=/usr/share/udhcpc/default.script
+
+msg() { printf '\033[1;35m>>\033[0m %s\n' "$*"; }
+die() { printf 'wifi: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set -eu/{/^set -eu/d; s/^# \{0,1\}//; p}' "$0"; }
+
+# installed systems run wpa_supplicant as the wired-wifi service; the live system runs it here
+service() { [ -d /etc/sv/wired-wifi ]; }
+
+pick_iface() {
+    if [ -n "${WIFI_IFACE:-}" ]; then
+        [ -d "/sys/class/net/$WIFI_IFACE/wireless" ] || die "$WIFI_IFACE isn't a Wi-Fi adapter"
+        echo "$WIFI_IFACE"
+        return
+    fi
+    for d in /sys/class/net/*/wireless; do
+        [ -d "$d" ] || continue
+        d=${d%/wireless}
+        echo "${d##*/}"
+        return
+    done
+    die "no Wi-Fi adapter found (a missing driver or firmware? see: dmesg | grep -i -e wlan -e firmware)"
+}
+
+cli() { wpa_cli -p "$CTRL" -i "$IFACE" "$@"; }
+
+ensure_conf() {
+    [ -s "$CONF" ] && return
+    mkdir -p "${CONF%/*}"
+    printf '# Wi-Fi networks (the `wifi` command, Wired Linux)\nctrl_interface=%s\nupdate_config=1\n' "$CTRL" > "$CONF"
+    chmod 600 "$CONF"
+}
+
+# wpa_supplicant up for $IFACE, its control socket ready
+start() {
+    ensure_conf
+    ip link set "$IFACE" up 2>/dev/null || true
+    if [ ! -S "$CTRL/$IFACE" ]; then
+        if service; then
+            [ -e /var/service/wired-wifi ] || ln -s /etc/sv/wired-wifi /var/service/
+            sv restart wired-wifi >/dev/null 2>&1 || true
+        else
+            wpa_supplicant -B -i "$IFACE" -c "$CONF" -D nl80211,wext >/dev/null ||
+                die "wpa_supplicant didn't start (see: dmesg | tail)"
+        fi
+        i=0
+        while [ ! -S "$CTRL/$IFACE" ]; do
+            i=$((i + 1))
+            [ "$i" -le 10 ] || die "wpa_supplicant isn't answering on $IFACE"
+            sleep 1
+        done
+    fi
+}
+
+scan() {
+    start
+    cli scan >/dev/null
+    sleep 4
+    # bssid freq signal flags ssid -> "signal<TAB>security<TAB>ssid", strongest first, one per name
+    cli scan_results | awk -F'\t' 'NR > 1 && $5 != "" {
+        sec = "open"
+        if ($4 ~ /SAE/) sec = "WPA3"; else if ($4 ~ /WPA2|RSN/) sec = "WPA2"; else if ($4 ~ /WPA/) sec = "WPA"
+        if ($4 ~ /EAP/) sec = sec "-Enterprise"
+        print $3 "\t" sec "\t" $5
+    }' | sort -t "$(printf '\t')" -k1,1nr | awk -F'\t' '!seen[$3]++'
+}
+
+show() {
+    list=$(scan)
+    [ -n "$list" ] || { echo "no networks found on $IFACE (try again in a few seconds)"; return; }
+    printf '%-8s %-14s %s\n' SIGNAL SECURITY NAME
+    printf '%s\n' "$list" | awk -F'\t' '{ printf "%-8s %-14s %s\n", $1 " dBm", $2, $3 }'
+    echo
+    echo "connect with:  wifi connect \"NAME\""
+}
+
+saved_id() { # the saved network named $1
+    cli list_networks | awk -F'\t' -v n="$1" 'NR > 1 && $2 == n { print $1; exit }'
+}
+
+wait_ip() {
+    i=0
+    while [ "$i" -lt 20 ]; do
+        a=$(ip -4 -o addr show dev "$IFACE" scope global 2>/dev/null | awk '{print $4}' | head -n 1)
+        [ -n "$a" ] && { echo "$a"; return 0; }
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+connect() {
+    name=${1:?usage: wifi connect NAME [PASSWORD]}
+    start
+    flags=$(scan | awk -F'\t' -v n="$name" '$3 == n { print $2; exit }')
+    [ -n "$flags" ] || msg "\"$name\" isn't in range right now; saving it anyway"
+    case "$flags" in *Enterprise*) die "\"$name\" uses WPA-Enterprise (802.1X): edit $CONF by hand" ;; esac
+    old=$(saved_id "$name")
+    [ -n "$old" ] && cli remove_network "$old" >/dev/null
+    id=$(cli add_network | tail -n 1)
+    cli set_network "$id" ssid "\"$name\"" >/dev/null || die "invalid network name"
+    if [ "$flags" = open ]; then
+        cli set_network "$id" key_mgmt NONE >/dev/null
+    else
+        pass=${2:-}
+        if [ -z "$pass" ]; then
+            printf 'Password for %s: ' "$name"
+            stty -echo 2>/dev/null || true
+            read -r pass || true
+            stty echo 2>/dev/null || true
+            echo
+        fi
+        [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ] || die "a Wi-Fi password has 8 to 63 characters"
+        case "$pass" in
+            *'"'*)  # wpa_supplicant can't quote this one: the WPA2 key computed from it
+                psk=$(wpa_passphrase "$name" "$pass" | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+                cli set_network "$id" psk "$psk" >/dev/null ;;
+            *)
+                cli set_network "$id" psk "\"$pass\"" >/dev/null
+                # WPA2 and WPA3 (SAE) with the same password
+                cli set_network "$id" key_mgmt "WPA-PSK WPA-PSK-SHA256 SAE" >/dev/null
+                cli set_network "$id" ieee80211w 1 >/dev/null ;;
+        esac
+    fi
+    cli enable_network "$id" >/dev/null
+    cli save_config >/dev/null || msg "couldn't save $CONF"
+    cli select_network "$id" >/dev/null
+    msg "connecting to \"$name\" on $IFACE..."
+    i=0
+    until cli status | grep -qx 'wpa_state=COMPLETED'; do
+        i=$((i + 1))
+        [ "$i" -le 30 ] || die "couldn't connect to \"$name\" (wrong password?)"
+        sleep 1
+    done
+    # live system: BusyBox's DHCP client; installed systems: dhcpcd does it by itself
+    if ! service; then
+        pkill -f "udhcpc.*-i $IFACE" 2>/dev/null || true
+        udhcpc -b -q -i "$IFACE" -s "$DHCP_SCRIPT" >/dev/null 2>&1 || true
+    fi
+    if a=$(wait_ip); then
+        msg "connected to \"$name\": $a"
+    else
+        msg "connected to \"$name\", but no address yet (DHCP); see: wifi status"
+    fi
+}
+
+forget() {
+    name=${1:?usage: wifi forget NAME}
+    start
+    id=$(saved_id "$name")
+    [ -n "$id" ] || die "no saved network \"$name\""
+    cli remove_network "$id" >/dev/null
+    cli save_config >/dev/null
+    msg "forgot \"$name\""
+}
+
+status() {
+    start
+    cli status | sed -n 's/^\(wpa_state\|ssid\|freq\|key_mgmt\)=/\1: /p'
+    ip -4 -o addr show dev "$IFACE" scope global | awk '{print "address: " $4}'
+}
+
+case "${1:-}" in
+    -h|--help|help) usage; exit 0 ;;
+esac
+[ "$(id -u)" -eq 0 ] || die "run it as root (sudo wifi ...)"
+if pgrep -x NetworkManager >/dev/null 2>&1; then
+    die "NetworkManager manages the network here: use the desktop's network menu or nmtui"
+fi
+command -v wpa_supplicant >/dev/null || die "wpa_supplicant isn't installed: w -S wpa_supplicant"
+IFACE=$(pick_iface)
+
+case "${1:-}" in
+    ""|list|scan) show ;;
+    connect) shift; connect "$@" ;;
+    forget) shift; forget "$@" ;;
+    status) status ;;
+    *) usage >&2; exit 1 ;;
+esac

@@ -18,7 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use install::{BootMode, Config, Desktop, LOCALES, MIRRORS, Mode, Msg, STEPS, User};
+use install::{BootMode, Config, Desktop, Fs, LOCALES, MIRRORS, Mode, Msg, STEPS, Swap, User};
 use system::{Disk, DiskLayout, FreeRegion, PartInfo, fmt_mib, human};
 
 const ACCENT: Color = Color::Magenta;
@@ -37,9 +37,12 @@ enum Item {
     DefaultBoot,
     Boot,
     Esp,
+    Filesystem,
+    Encrypt,
     Swap,
     Mirror,
     Desktop,
+    Steam,
     Packages,
     Hostname,
     Timezone,
@@ -57,11 +60,15 @@ fn items(cfg: &Config) -> Vec<Item> {
     if cfg.mode.shared() {
         v.extend([Item::Space, Item::EspPart, Item::DefaultBoot]);
     } else {
-        v.extend([Item::Boot, Item::Esp, Item::Swap]);
+        v.extend([Item::Boot, Item::Esp]);
     }
     v.extend([
+        Item::Filesystem,
+        Item::Encrypt,
+        Item::Swap,
         Item::Mirror,
         Item::Desktop,
+        Item::Steam,
         Item::Packages,
         Item::Hostname,
         Item::Timezone,
@@ -86,9 +93,12 @@ impl Item {
             Item::DefaultBoot => "Boot Wired first",
             Item::Boot => "Boot mode",
             Item::Esp => "EFI partition size",
-            Item::Swap => "Swap size",
+            Item::Filesystem => "Filesystem",
+            Item::Encrypt => "Encryption",
+            Item::Swap => "Swap",
             Item::Mirror => "Mirror",
             Item::Desktop => "Desktop",
+            Item::Steam => "Steam",
             Item::Packages => "Extra packages",
             Item::Hostname => "Hostname",
             Item::Timezone => "Timezone",
@@ -106,12 +116,15 @@ impl Item {
             Item::Keymap => "Console keyboard layout. It's applied right away, so you can type the passwords below with it.",
             Item::Disk => "The disk Wired Linux will be installed on. What happens to what's already on it depends on the install mode.",
             Item::Mode => "Erase the disk, or share it with another system: install into free space (a new partition) or into an existing partition (formatted). Other partitions are left alone.",
-            Item::Space => "Where Wired's root (/) goes. Free space: a new ext4 partition fills the region. Existing partition: it gets FORMATTED as ext4.",
+            Item::Space => "Where Wired's root (/) goes. Free space: a new partition fills the region. Existing partition: it gets FORMATTED (with the filesystem chosen below).",
             Item::EspPart => "The existing EFI system partition to share. It is NOT formatted: Wired only adds EFI/wired/ (Limine + kernel). Other systems' bootloaders stay as they are.",
             Item::DefaultBoot => "Yes: the PC boots into Limine, whose menu lists Wired and the other systems it found. No: keep the current default; pick 'Wired Linux' in the firmware's boot menu (F8/F11/F12).",
             Item::Boot => "Which firmware the disk should boot on. UEFI + BIOS adds a 1 MiB BIOS boot partition and works on any PC.",
             Item::Esp => "FAT32 partition mounted at /boot. Holds the kernel and the Limine bootloader. Accepts 512, 512M, 1G...",
-            Item::Swap => "Swap partition size. 0 disables swap. Accepts 0, 2G, 4096M...",
+            Item::Filesystem => "The root filesystem. ext4: simple and proven. Btrfs: subvolumes @, @home and @snapshots, zstd compression, and a snapshot of / before every w -Syu (wired-snapshot rollback undoes an update).",
+            Item::Encrypt => "LUKS2 encryption of the root partition: the passphrase is asked at every boot, before anything else. Keep it safe: without it the data can't be recovered. The EFI partition (kernel, bootloader) stays unencrypted.",
+            Item::Swap => "zram: compressed swap in RAM, nothing on disk (default). Swap file: on the root filesystem (encrypted with it). Partition: its own partition (erase mode only, never encrypted). Sizes accept 2G, 4096M...",
+            Item::Steam => "Steam with the 32-bit graphics libraries games need, from Void's nonfree and multilib repositories (enabled for you). Needs a desktop.",
             Item::Mirror => "Where packages are downloaded from. Wired's base system comes from the Void Linux (glibc) repositories. Pick 'Custom URL' for anything else.",
             Item::Desktop => "The graphical environment, with its login screen, PipeWire audio and Mesa graphics (GNOME, KDE and Xfce also get NetworkManager). Make yourself at home. 'None' keeps a console-only system.",
             Item::Packages => "Installed together with base-system, separated by spaces. Example: nvim git htop. Add more later with: w -S <pkg>",
@@ -138,7 +151,13 @@ enum Target {
     DefaultBoot,
     Boot,
     Esp,
-    Swap,
+    Fs,
+    Encrypt,
+    EncryptPw,
+    EncryptPwConfirm(String),
+    SwapKind,
+    SwapSize,
+    Steam,
     Mirror,
     MirrorCustom,
     Desktop,
@@ -426,7 +445,26 @@ fn open_item(app: &mut App, item: Item) {
             select("Boot mode", labels, Some(cfg.boot.long_label()), Target::Boot)
         }
         Item::Esp => input("EFI partition size", "Size (min 64M):", &fmt_input(cfg.esp_mib), false, Target::Esp),
-        Item::Swap => input("Swap size", "Size (0 = no swap):", &fmt_input(cfg.swap_mib), false, Target::Swap),
+        Item::Filesystem => {
+            let labels = Fs::ALL.iter().map(|f| f.long_label().to_string()).collect();
+            select("Root filesystem", labels, Some(cfg.fs.long_label()), Target::Fs)
+        }
+        Item::Encrypt => select(
+            "Encrypt the root partition?",
+            vec!["No".into(), "Yes, LUKS2 with a passphrase...".into()],
+            Some(if cfg.encrypt.is_some() { "Yes, LUKS2 with a passphrase..." } else { "No" }),
+            Target::Encrypt,
+        ),
+        Item::Swap => {
+            let labels = Swap::ALL.iter().map(|w| w.long_label().to_string()).collect();
+            select("Swap", labels, Some(cfg.swap.long_label()), Target::SwapKind)
+        }
+        Item::Steam => select(
+            "Install Steam?",
+            vec!["No".into(), "Yes (enables Void's nonfree + multilib repositories)".into()],
+            Some(if cfg.steam { "Yes (enables Void's nonfree + multilib repositories)" } else { "No" }),
+            Target::Steam,
+        ),
         Item::Mirror => {
             let mut labels: Vec<String> = MIRRORS.iter().map(|(url, desc)| format!("{url}  ({desc})")).collect();
             labels.push("Custom URL...".into());
@@ -640,6 +678,23 @@ fn apply_select(app: &mut App, target: Target, idx: usize, value: String) {
         Target::EspPart(esps) => app.cfg.esp_part = esps.get(idx).cloned(),
         Target::DefaultBoot => app.cfg.default_boot = idx == 0,
         Target::Boot => app.cfg.boot = BootMode::ALL[idx],
+        Target::Fs => app.cfg.fs = Fs::ALL[idx],
+        Target::Encrypt => {
+            if idx == 0 {
+                app.cfg.encrypt = None;
+            } else {
+                app.popup = Some(input("Encryption passphrase", "Passphrase (asked at every boot):", "", true, Target::EncryptPw));
+            }
+        }
+        Target::SwapKind => {
+            let kind = Swap::ALL[idx];
+            app.cfg.swap = kind;
+            if matches!(kind, Swap::File | Swap::Partition) {
+                let title = if kind == Swap::File { "Swap file size" } else { "Swap partition size" };
+                app.popup = Some(input(title, "Size:", &fmt_input(app.cfg.swap_mib), false, Target::SwapSize));
+            }
+        }
+        Target::Steam => app.cfg.steam = idx == 1,
         Target::Mirror => {
             if idx < MIRRORS.len() {
                 app.cfg.mirror = MIRRORS[idx].0.into();
@@ -686,7 +741,32 @@ fn apply_input(app: &mut App, target: Target, v: String) -> Result<Option<Popup>
             }
             cfg.esp_mib = m;
         }
-        Target::Swap => cfg.swap_mib = system::parse_mib(&v).ok_or("not a size")?,
+        Target::SwapSize => {
+            let m = system::parse_mib(&v).ok_or("not a size")?;
+            if m < 64 {
+                return Err("at least 64M".into());
+            }
+            cfg.swap_mib = m;
+        }
+        Target::EncryptPw => {
+            if v.chars().count() < 8 {
+                return Err("at least 8 characters".into());
+            }
+            return Ok(Some(input("Encryption passphrase", "Again:", "", true, Target::EncryptPwConfirm(v))));
+        }
+        Target::EncryptPwConfirm(first) => {
+            if v != first {
+                return Ok(Some(Popup::Input {
+                    title: "Encryption passphrase".into(),
+                    prompt: "Passphrase (asked at every boot):".into(),
+                    value: String::new(),
+                    masked: true,
+                    error: Some("passphrases didn't match, try again".into()),
+                    target: Target::EncryptPw,
+                }));
+            }
+            cfg.encrypt = Some(v);
+        }
         Target::Hostname => {
             system::valid_hostname(v.trim())?;
             cfg.hostname = v.trim().into();
@@ -839,7 +919,18 @@ fn value_of(cfg: &Config, item: Item) -> (String, bool) {
         Item::DefaultBoot => ((if cfg.default_boot { "yes" } else { "no" }).into(), true),
         Item::Boot => (cfg.boot.label().into(), true),
         Item::Esp => (fmt_mib(cfg.esp_mib), true),
-        Item::Swap => (fmt_mib(cfg.swap_mib), true),
+        Item::Filesystem => ((if cfg.fs == Fs::Btrfs { "Btrfs (snapshots)" } else { "ext4" }).into(), true),
+        Item::Encrypt => ((if cfg.encrypt.is_some() { "LUKS2 (passphrase set)" } else { "off" }).into(), true),
+        Item::Swap => (
+            match cfg.swap {
+                Swap::Zram => "zram (in RAM)".into(),
+                Swap::File => format!("file, {}", fmt_mib(cfg.swap_mib)),
+                Swap::Partition => format!("partition, {}", fmt_mib(cfg.swap_mib)),
+                Swap::None => "none".into(),
+            },
+            true,
+        ),
+        Item::Steam => ((if cfg.steam { "yes" } else { "no" }).into(), true),
         Item::Mirror => {
             let short = cfg.mirror.trim_start_matches("https://").trim_start_matches("http://");
             (short.split('/').next().unwrap_or(short).to_string(), true)
@@ -930,6 +1021,13 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
             lines.push(Line::styled(desktop, Style::new().fg(DIM)));
             let fw = if system::is_uefi() { "UEFI" } else { "BIOS" };
             lines.push(Line::styled(format!("This PC booted in {fw} mode"), Style::new().fg(DIM)));
+            let wifi = std::fs::read_to_string("/etc/wpa_supplicant/wpa_supplicant.conf")
+                .map(|t| install::parse_wpa_networks(&t))
+                .unwrap_or_default();
+            if !wifi.is_empty() {
+                let names: Vec<&str> = wifi.iter().map(|n| n.ssid.as_str()).collect();
+                lines.push(Line::styled(format!("Wi-Fi carried over: {}", names.join(", ")), Style::new().fg(DIM)));
+            }
         }
     }
     f.render_widget(
@@ -985,7 +1083,7 @@ fn shared_layout_lines(app: &App, lines: &mut Vec<Line<'static>>) {
                     Span::styled(" + ", Style::new().fg(Color::Yellow)),
                     Span::styled(format!("{:<16}", "NEW -> /"), Style::new().fg(Color::Yellow).bold()),
                     Span::styled(format!("{:>10}", human(r.size())), Style::new().fg(ACCENT2)),
-                    Span::raw("  ext4 'wired'"),
+                    Span::raw(format!("  {} 'wired'", cfg.root_fs_label())),
                 ]),
             ));
         }

@@ -1,0 +1,41 @@
+#!/bin/sh
+# wired-chroot — run a shell (or a command) inside a mounted system, with /proc, /sys, /dev and
+# /run set up and the live system's DNS settings (manual installs, repairs).
+#
+#   wired-chroot /mnt                 a shell in /mnt
+#   wired-chroot /mnt passwd lain     one command
+set -eu
+case "${1:-}" in -h|--help) sed -n '2,/^set -eu/{/^set -eu/d; s/^# \{0,1\}//; p}' "$0"; exit 0 ;; esac
+die() { printf 'wired-chroot: %s\n' "$*" >&2; exit 1; }
+root=${1:?usage: wired-chroot ROOT [COMMAND...]}
+shift
+[ "$(id -u)" -eq 0 ] || die "run it as root"
+[ -d "$root/etc" ] || die "$root doesn't look like a system (no /etc): wired-strap it first"
+root=$(cd "$root" && pwd)
+
+mounted=
+mnt() { # mnt TYPE DIR [OPTIONS]
+    mkdir -p "$root$2"
+    mount -t "$1" ${3:+-o "$3"} "$1" "$root$2" && mounted="$root$2 $mounted"
+}
+cleanup() {
+    for m in $mounted; do umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true; done
+}
+trap cleanup EXIT INT TERM
+mnt proc /proc
+mnt sysfs /sys
+[ -d /sys/firmware/efi/efivars ] && mnt efivarfs /sys/firmware/efi/efivars
+mnt devtmpfs /dev
+mnt devpts /dev/pts gid=5,mode=620
+mnt tmpfs /dev/shm mode=1777
+mnt tmpfs /run mode=0755
+[ -f /etc/resolv.conf ] && cp -L /etc/resolv.conf "$root/etc/resolv.conf" 2>/dev/null || true
+
+if [ $# -eq 0 ]; then
+    sh=/bin/sh
+    [ -x "$root/bin/bash" ] && sh=/bin/bash
+    echo "chroot in $root — exit (or Ctrl+D) to leave"
+    PS1='(chroot) \w \$ ' chroot "$root" "$sh" -l || true
+else
+    chroot "$root" "$@"
+fi

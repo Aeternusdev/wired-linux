@@ -10,21 +10,24 @@
 //! user_password = "secret"
 //! ```
 //!
-//! Other keys: boot (both | uefi | bios), hostname, timezone, locale, keymap, mirror,
-//! esp_mib, swap_mib, packages, kernel_params, selftest (true | false). Only the "erase"
-//! mode is available here: picking partitions is left to the interactive installer.
+//! Other keys: boot (both | uefi | bios), filesystem (ext4 | btrfs), encrypt (true | false,
+//! with encrypt_password), swap (zram | file | partition | none) with swap_mib for a file or
+//! partition, steam (true | false), hostname, timezone, locale, keymap, mirror, esp_mib,
+//! packages, kernel_params, selftest (true | false). Only the "erase" mode is available here:
+//! picking partitions is left to the interactive installer.
 //! Progress goes to stdout; the exit code is 0 on success.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::mpsc;
 
-use crate::install::{self, BootMode, Config, Desktop, Mode, Msg, User};
+use crate::install::{self, BootMode, Config, Desktop, Fs, Mode, Msg, Swap, User};
 use crate::system;
 
 const KEYS: &[&str] = &[
     "disk", "mode", "boot", "desktop", "hostname", "timezone", "locale", "keymap", "mirror", "esp_mib",
-    "swap_mib", "packages", "kernel_params", "root_password", "user", "user_password", "selftest",
+    "swap_mib", "packages", "kernel_params", "root_password", "user", "user_password", "selftest", "filesystem",
+    "encrypt", "encrypt_password", "swap", "steam",
 ];
 
 pub fn main(path: &str) -> i32 {
@@ -140,16 +143,39 @@ fn config(kv: BTreeMap<String, String>) -> Result<Config, String> {
     if let Some(n) = num("swap_mib")? {
         cfg.swap_mib = n;
     }
+    if let Some(f) = get("filesystem") {
+        cfg.fs = Fs::ALL.into_iter().find(|x| x.label() == f).ok_or(format!("filesystem {f}: use ext4 or btrfs"))?;
+    }
+    cfg.swap = match get("swap") {
+        Some(w) => Swap::ALL.into_iter().find(|x| x.key() == w).ok_or(format!("swap {w}: use zram, file, partition or none"))?,
+        // before 0.9.1, swap_mib alone meant a swap partition
+        None if num("swap_mib")?.is_some_and(|n| n > 0) => Swap::Partition,
+        None => Swap::Zram,
+    };
+    cfg.encrypt = match (flag(get("encrypt"), "encrypt")?, get("encrypt_password")) {
+        (true, Some(pw)) => Some(pw.to_string()),
+        (true, None) => return Err("encrypt = true needs encrypt_password".into()),
+        (false, Some(_)) => return Err("encrypt_password without encrypt = true".into()),
+        (false, None) => None,
+    };
+    if cfg.encrypt.as_ref().is_some_and(|p| p.chars().count() < 8) {
+        return Err("encrypt_password: at least 8 characters".into());
+    }
+    cfg.steam = flag(get("steam"), "steam")?;
     cfg.root_password = get("root_password").map(String::from);
     match (get("user"), get("user_password")) {
         (Some(name), Some(pw)) => cfg.user = Some(User { name: name.into(), password: pw.into() }),
         (None, None) => {}
         _ => return Err("user and user_password go together".into()),
     }
-    cfg.selftest = match get("selftest").unwrap_or("false") {
-        "true" => true,
-        "false" => false,
-        v => return Err(format!("selftest {v}: use true or false")),
-    };
+    cfg.selftest = flag(get("selftest"), "selftest")?;
     Ok(cfg)
+}
+
+fn flag(v: Option<&str>, key: &str) -> Result<bool, String> {
+    match v.unwrap_or("false") {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        v => Err(format!("{key} {v}: use true or false")),
+    }
 }
