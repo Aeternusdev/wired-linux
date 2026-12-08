@@ -3,14 +3,41 @@ name = "wired-install"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "wired-install"
+path = "src/main.rs"
+
+[[bin]]
+name = "wired-install-gui"
+path = "src/gui/main.rs"
+required-features = ["gui"]
+
+[features]
+gui = ["dep:slint", "dep:i-slint-backend-linuxkms", "dep:slint-build", "dep:png"]
+
 [dependencies]
 gpt = "4.1.0"
 libc = "0.2.191"
 ratatui = "0.30.2"
 uuid = { version = "1.29.3", features = ["v4"] }
+slint = { version = "=1.19.1", optional = true, default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-linuxkms-noseat",
+    "renderer-software",
+    "software-renderer-systemfonts",
+] }
+i-slint-backend-linuxkms = { version = "=1.19.1", optional = true, features = ["dlopen"] }
+png = { version = "0.17", optional = true }
+
+[build-dependencies]
+slint-build = { version = "=1.19.1", optional = true }
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+[patch.crates-io]
+i-slint-backend-linuxkms = { path = "vendor/i-slint-backend-linuxkms" }

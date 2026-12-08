@@ -11,7 +11,8 @@
 #             Btrfs, util-linux's disk tools), cached in cache/live-void
 #   init    : BusyBox init + overlay/etc/init.d/rcS
 #   boot    : GRUB via grub-mkrescue (hybrid ISO: works as CD or USB stick)
-#   install : wired-install (Rust TUI, installer/) -> GPT + ext4 + Limine,
+#   install : wired-install-gui (Rust + Slint, on the DRM display) or wired-install (Rust TUI),
+#             installer/ -> GPT + ext4 + Limine,
 #             Void Linux base system via a static xbps, w (pacman-style xbps)
 #
 # Requirements (Ubuntu/Zorin/Debian):
@@ -274,7 +275,7 @@ fi
 # against Void's keys) and unpacked here; the rootfs step copies the programs it needs and their
 # libraries. Change the list and the next build fetches again.
 VOID_MIRROR=${VOID_MIRROR:-https://repo-fastly.voidlinux.org/current}
-LIVE_VOID_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses-base"
+LIVE_VOID_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses-base eudev libinput libxkbcommon xkeyboard-config fontconfig font-mplus-ttf dejavu-fonts-ttf"
 LIVE_VOID="$CACHE/live-void"
 if [ "$(cat "$LIVE_VOID/.pkgs" 2>/dev/null)" != "$LIVE_VOID_PKGS" ]; then
     log "Fetching Void packages for the live system: $LIVE_VOID_PKGS"
@@ -290,6 +291,23 @@ if [ "$(cat "$LIVE_VOID/.pkgs" 2>/dev/null)" != "$LIVE_VOID_PKGS" ]; then
     done
     echo "$LIVE_VOID_PKGS" > "$LIVE_VOID/.pkgs"
 fi
+
+log "Building wired-install-gui"
+GL="$CACHE/gui-link"
+rm -rf "$GL"
+mkdir -p "$GL/pkgconfig"
+for so in libudev.so.1 libinput.so.10 libxkbcommon.so.0 libfontconfig.so.1 libfreetype.so.6; do
+    ln -s "$LIVE_VOID/files/usr/lib/$so" "$GL/${so%%.so*}.so"
+done
+for pc in libudev:udev:3.2.14 libinput:input:1.31.3 xkbcommon:xkbcommon:1.13.2 fontconfig:fontconfig:2.18.4 freetype2:freetype:26.4.20; do
+    IFS=: read -r name lib ver <<< "$pc"
+    printf 'libdir=%s\nincludedir=%s\nName: %s\nDescription: %s\nVersion: %s\nLibs: -L${libdir} -l%s\nCflags:\n' \
+        "$GL" "$GL" "$name" "$name" "$ver" "$lib" > "$GL/pkgconfig/$name.pc"
+done
+(cd installer && PKG_CONFIG_LIBDIR="$GL/pkgconfig" PKG_CONFIG_PATH= LIBRARY_PATH="$GL" \
+    RUSTFLAGS="-C link-arg=-Wl,--allow-shlib-undefined" \
+    cargo build --release --features gui --bin wired-install-gui --target-dir target-gui)
+GUI="$ROOT/installer/target-gui/release/wired-install-gui"
 
 if [ ! -f "$CACHE/fw/LICENSE.amdgpu" ]; then
     # Only amdgpu/ is checked out (blobless sparse clone). The blobs are zstd-compressed
@@ -532,6 +550,34 @@ for prog in wpa_supplicant wpa_cli wpa_passphrase iw cryptsetup mkfs.btrfs btrfs
     install -m755 "$src" "$R/usr/bin/$prog"
     live_deps "$R/usr/bin/$prog"
 done
+install -Dm755 "$GUI" "$R/usr/bin/wired-install-gui"
+strip "$R/usr/bin/wired-install-gui"
+live_deps "$R/usr/bin/wired-install-gui"
+for so in libudev.so.1 libinput.so.10 libxkbcommon.so.0; do
+    cp -L "$LV/usr/lib/$so" "$R/usr/lib/$so"
+    live_deps "$R/usr/lib/$so"
+done
+for prog in udevd udevadm; do
+    install -m755 "$LV/usr/bin/$prog" "$R/usr/bin/$prog"
+    live_deps "$R/usr/bin/$prog"
+done
+mkdir -p "$R/usr/lib/udev" "$R/etc/udev"
+cp -a "$LV/usr/lib/udev/." "$R/usr/lib/udev/"
+rm -rf "$R/usr/lib/udev/rules.d/80-net-name-slot.rules" "$R/usr/lib/udev/hwdb.d" "$R"/usr/lib/udev/libinput-fuzz-*
+cp -a "$LV/etc/udev/." "$R/etc/udev/" 2>/dev/null || true
+for f in "$R"/usr/lib/udev/*; do
+    if [ -f "$f" ] && [ -x "$f" ]; then live_deps "$f"; fi
+done
+mkdir -p "$R/usr/share/X11" "$R/usr/share/fonts/mplus" "$R/usr/share/fonts/dejavu"
+cp -a "$LV/usr/share/xkeyboard-config-2" "$R/usr/share/"
+ln -sfn /usr/share/xkeyboard-config-2 "$R/usr/share/X11/xkb"
+cp -a "$LV/usr/share/libinput" "$R/usr/share/"
+cp -a "$LV/etc/fonts" "$R/etc/"
+cp -a "$LV/usr/share/fontconfig" "$R/usr/share/"
+for w in light regular medium bold; do
+    install -m644 "$LV/usr/share/fonts/TTF/mplus-1p-$w.ttf" "$R/usr/share/fonts/mplus/"
+done
+install -m644 "$LV/usr/share/fonts/TTF/DejaVuSansMono.ttf" "$R/usr/share/fonts/dejavu/"
 # glibc's loader (libc.so.6 names it as NEEDED, so it's in /usr/lib already)
 [ -e "$R/usr/lib/ld-linux-x86-64.so.2" ] || cp -L "$LV/usr/lib/ld-linux-x86-64.so.2" "$R/usr/lib/"
 # terminal descriptions for cfdisk (ncurses)
@@ -632,6 +678,10 @@ menuentry "$PRETTY_NAME" {
 }
 menuentry "$PRETTY_NAME (verbose boot)" {
     linux  /boot/vmlinuz console=ttyS0,115200 console=tty0
+    initrd /boot/initrd.gz
+}
+menuentry "$PRETTY_NAME (text installer)" {
+    linux  /boot/vmlinuz console=ttyS0,115200 console=tty0 quiet loglevel=3 wired.text
     initrd /boot/initrd.gz
 }
 menuentry "$PRETTY_NAME (safe graphics: nomodeset)" {

@@ -481,6 +481,22 @@ impl Config {
     }
 }
 
+pub fn regional_defaults(keymap: &str) -> Option<(&'static str, &'static str)> {
+    let lang = keymap.split(['-', '_']).next().unwrap_or(keymap);
+    Some(match lang {
+        "br" => ("pt_BR.UTF-8", "America/Sao_Paulo"),
+        "pt" => ("pt_PT.UTF-8", "Europe/Lisbon"),
+        "de" => ("de_DE.UTF-8", "Europe/Berlin"),
+        "fr" => ("fr_FR.UTF-8", "Europe/Paris"),
+        "es" => ("es_ES.UTF-8", "Europe/Madrid"),
+        "it" => ("it_IT.UTF-8", "Europe/Rome"),
+        "uk" | "gb" => ("en_GB.UTF-8", "Europe/London"),
+        "jp" => ("ja_JP.UTF-8", "Asia/Tokyo"),
+        "us" => ("en_US.UTF-8", "UTC"),
+        _ => return None,
+    })
+}
+
 /// Console keymap name as Void's kbd knows it (/etc/rc.conf KEYMAP=).
 fn void_keymap(name: &str) -> &str {
     match name {
@@ -516,7 +532,7 @@ pub enum Msg {
 
 pub fn spawn(cfg: Config, tx: Sender<Msg>) {
     thread::spawn(move || {
-        let inst = Installer { cfg: &cfg, tx: &tx };
+        let inst = Installer { cfg: &cfg, tx: &tx, created: Default::default() };
         let r = inst.run();
         if r.is_err() {
             if let Err(e) = &r {
@@ -534,6 +550,7 @@ type R<T = ()> = Result<T, String>;
 struct Installer<'a> {
     cfg: &'a Config,
     tx: &'a Sender<Msg>,
+    created: std::cell::RefCell<Option<(Disk, String)>>,
 }
 
 impl Installer<'_> {
@@ -820,6 +837,26 @@ impl Installer<'_> {
                 .stderr(Stdio::null())
                 .status();
         }
+        if let Some((disk, guid)) = self.created.borrow_mut().take() {
+            match self.remove_created(&disk, &guid) {
+                Ok(()) => self.log(format!("  removed the partition this install created on {}", disk.path)),
+                Err(e) => self.log(format!("  !! couldn't remove the partition this install created ({e}): delete it with cfdisk")),
+            }
+        }
+    }
+
+    fn remove_created(&self, disk: &Disk, guid: &str) -> R {
+        let guid = uuid::Uuid::parse_str(guid).map_err(|e| e.to_string())?;
+        let lbs = if disk.sector == 4096 { LogicalBlockSize::Lb4096 } else { LogicalBlockSize::Lb512 };
+        let mut g = gpt::GptConfig::new()
+            .writable(true)
+            .logical_block_size(lbs)
+            .open(&disk.path)
+            .map_err(|e| format!("reading GPT: {e}"))?;
+        g.remove_partition_by_guid(guid).ok_or("it isn't in the partition table any more")?;
+        g.write().map_err(|e| format!("writing GPT: {e}"))?;
+        let _ = Command::new("blockdev").args(["--rereadpt", &disk.path]).stderr(Stdio::null()).status();
+        Ok(())
     }
 
     fn sh_env(&self, cmd: &str, args: &[&str], env: &[(&str, &str)]) -> R {
@@ -1082,6 +1119,7 @@ impl Installer<'_> {
         }
         self.log(format!("  new partition #{id} \"Wired Linux\": {} at LBA {start}", sys::human(len * lb)));
         g.write().map_err(|e| format!("writing GPT: {e}"))?;
+        *self.created.borrow_mut() = Some((disk.clone(), guid.clone()));
         self.sh("blockdev", &["--rereadpt", &disk.path])?;
         let path = disk.part(id);
         for _ in 0..50 {
@@ -1431,8 +1469,9 @@ impl Installer<'_> {
         self.append(
             "/etc/rc.conf",
             &format!(
-                "\n# --- set by wired-install ---\nKEYMAP=\"{}\"\nFONT=\"ter-v16n\"\nHARDWARECLOCK=\"UTC\"\n",
-                void_keymap(&cfg.keymap)
+                "\n# --- set by wired-install ---\nKEYMAP=\"{}\"\nFONT=\"{}\"\nHARDWARECLOCK=\"UTC\"\n",
+                void_keymap(&cfg.keymap),
+                hw::console_font()
             ),
         )?;
 
@@ -1572,6 +1611,20 @@ impl Installer<'_> {
                          swaybg -c '#1a1024' >/dev/null 2>&1 &\n",
                     )?;
                 }
+            }
+            Desktop::Plasma => {
+                self.write(
+                    "/etc/sddm.conf.d/10-wired.conf",
+                    "[General]\n\
+                     DisplayServer=wayland\n\
+                     GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell\n\
+                     \n\
+                     [Wayland]\n\
+                     CompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1\n\
+                     \n\
+                     [Theme]\n\
+                     Current=breeze\n",
+                )?;
             }
             _ => {}
         }

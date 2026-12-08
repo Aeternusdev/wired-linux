@@ -2,6 +2,7 @@
 
 mod auto;
 mod efi;
+mod guided;
 mod hw;
 mod install;
 mod system;
@@ -9,13 +10,13 @@ mod system;
 use std::io;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
 use install::{BootMode, Config, Desktop, Fs, LOCALES, MIRRORS, Mode, Msg, STEPS, Swap, User};
@@ -184,8 +185,14 @@ enum Popup {
 
 enum Phase {
     Menu,
-    Installing { step: usize, sub: Option<(f64, String)>, log: Vec<String>, scroll: usize, rx: Receiver<Msg> },
-    Finished { ok: bool, error: Option<String>, log: Vec<String>, scroll: usize, step: usize },
+    Installing { step: usize, sub: Option<(f64, String)>, log: Vec<String>, scroll: usize, rx: Receiver<Msg>, started: Instant },
+    Finished { ok: bool, error: Option<String>, log: Vec<String>, scroll: usize, step: usize, took: Duration },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ui {
+    Guided,
+    Advanced,
 }
 
 struct App {
@@ -200,6 +207,10 @@ struct App {
     online: (bool, std::time::Instant),
     locale_touched: bool,
     tz_touched: bool,
+    ui: Ui,
+    guided: guided::Guided,
+    gauge: f64,
+    born: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -248,9 +259,13 @@ fn main() -> io::Result<()> {
         phase: Phase::Menu,
         quit: None,
         netcheck: None,
-        online: (install::has_default_route(), std::time::Instant::now()),
+        online: (install::has_default_route(), Instant::now()),
         locale_touched: false,
         tz_touched: false,
+        ui: Ui::Guided,
+        guided: guided::Guided::new(),
+        gauge: 0.0,
+        born: Instant::now(),
     };
     // preselect the only disk if there's exactly one
     if let [d] = system::disks().as_slice() {
@@ -293,10 +308,13 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         pump_install(app);
         pump_netcheck(app);
         if app.online.1.elapsed() >= Duration::from_secs(2) {
-            app.online = (install::has_default_route(), std::time::Instant::now());
+            app.online = (install::has_default_route(), Instant::now());
+        }
+        if matches!(app.phase, Phase::Menu) {
+            guided::tick(app);
         }
         terminal.draw(|f| draw(f, app))?;
-        if event::poll(Duration::from_millis(100))? {
+        if event::poll(Duration::from_millis(40))? {
             if let Event::Key(k) = event::read()? {
                 if k.kind == KeyEventKind::Press {
                     on_key(app, k);
@@ -309,7 +327,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
 
 fn pump_install(app: &mut App) {
     let mut finished = None;
-    if let Phase::Installing { step, sub, log, scroll, rx } = &mut app.phase {
+    if let Phase::Installing { step, sub, log, scroll, rx, started } = &mut app.phase {
         while let Ok(m) = rx.try_recv() {
             match m {
                 Msg::Step(i) => {
@@ -324,14 +342,14 @@ fn pump_install(app: &mut App) {
                     }
                 }
                 Msg::Done(r) => {
-                    finished = Some((r, std::mem::take(log), *step));
+                    finished = Some((r, std::mem::take(log), *step, started.elapsed()));
                     break;
                 }
             }
         }
     }
-    if let Some((r, log, step)) = finished {
-        app.phase = Phase::Finished { ok: r.is_ok(), error: r.err(), log, scroll: 0, step };
+    if let Some((r, log, step, took)) = finished {
+        app.phase = Phase::Finished { ok: r.is_ok(), error: r.err(), log, scroll: 0, step, took };
     }
 }
 
@@ -427,6 +445,8 @@ fn on_key(app: &mut App, k: KeyEvent) {
         Phase::Menu => {
             if app.popup.is_some() {
                 on_popup_key(app, k);
+            } else if app.ui == Ui::Guided {
+                guided::on_key(app, k);
             } else {
                 on_menu_key(app, k);
             }
@@ -444,6 +464,7 @@ fn on_menu_key(app: &mut App, k: KeyEvent) {
         KeyCode::Home => app.menu.select(Some(0)),
         KeyCode::End => app.menu.select(Some(n - 1)),
         KeyCode::Char('i') => open_item(app, Item::Install),
+        KeyCode::Char('g') => app.ui = Ui::Guided,
         KeyCode::Char('q') | KeyCode::Esc => app.quit = Some(Exit::Shell),
         KeyCode::Enter | KeyCode::Char(' ') => open_item(app, items[i.min(n - 1)]),
         _ => {}
@@ -611,22 +632,6 @@ fn open_item(app: &mut App, item: Item) {
     });
 }
 
-fn regional_defaults(keymap: &str) -> Option<(&'static str, &'static str)> {
-    let lang = keymap.split(['-', '_']).next().unwrap_or(keymap);
-    Some(match lang {
-        "br" => ("pt_BR.UTF-8", "America/Sao_Paulo"),
-        "pt" => ("pt_PT.UTF-8", "Europe/Lisbon"),
-        "de" => ("de_DE.UTF-8", "Europe/Berlin"),
-        "fr" => ("fr_FR.UTF-8", "Europe/Paris"),
-        "es" => ("es_ES.UTF-8", "Europe/Madrid"),
-        "it" => ("it_IT.UTF-8", "Europe/Rome"),
-        "uk" | "gb" => ("en_GB.UTF-8", "Europe/London"),
-        "jp" => ("ja_JP.UTF-8", "Asia/Tokyo"),
-        "us" => ("en_US.UTF-8", "UTC"),
-        _ => return None,
-    })
-}
-
 fn confirm_popup(app: &App) -> Popup {
     let cfg = &app.cfg;
     let d = cfg.disk.as_ref().unwrap();
@@ -772,7 +777,7 @@ fn apply_select(app: &mut App, target: Target, idx: usize, value: String) {
     match target {
         Target::Keymap => {
             system::apply_keymap(&value);
-            if let Some((locale, tz)) = regional_defaults(&value) {
+            if let Some((locale, tz)) = install::regional_defaults(&value) {
                 if !app.locale_touched {
                     app.cfg.locale = locale.into();
                 }
@@ -973,7 +978,8 @@ fn apply_input(app: &mut App, target: Target, v: String) -> Result<Option<Popup>
             }
             let (tx, rx) = mpsc::channel();
             install::spawn(cfg.clone(), tx);
-            app.phase = Phase::Installing { step: 0, sub: None, log: Vec::new(), scroll: 0, rx };
+            app.gauge = 0.0;
+            app.phase = Phase::Installing { step: 0, sub: None, log: Vec::new(), scroll: 0, rx, started: Instant::now() };
         }
         _ => {}
     }
@@ -995,33 +1001,45 @@ fn draw(f: &mut Frame, app: &mut App) {
         header,
     );
 
+    if let Phase::Installing { step, sub, .. } = &app.phase {
+        let target = ((*step as f64 + sub.as_ref().map(|s| s.0).unwrap_or(0.0)) / STEPS.len() as f64).min(1.0);
+        app.gauge += (target - app.gauge) * 0.12;
+    }
     match &app.phase {
         Phase::Menu => {
-            draw_menu(f, body, app);
+            if app.ui == Ui::Guided {
+                guided::draw(f, body, app);
+            } else {
+                draw_menu(f, body, app);
+            }
             let keys = if app.popup.is_some() {
                 match app.popup {
                     Some(Popup::Select { .. }) => " Up/Down move   type to filter   Enter choose   Esc cancel",
                     Some(Popup::Input { .. }) => " Enter confirm   Ctrl+U clear   Esc cancel",
                     _ => " Enter close",
                 }
+            } else if app.ui == Ui::Guided {
+                guided::footer(app)
             } else {
-                " Up/Down move   Enter edit   i install   q quit"
+                " Up/Down move   Enter edit   i install   g guided   q quit"
             };
             f.render_widget(Line::styled(keys, Style::new().fg(DIM)), footer);
             if let Some(p) = app.popup.as_mut() {
                 draw_popup(f, area, p);
             }
         }
-        Phase::Installing { step, sub, log, scroll, .. } => {
-            draw_progress(f, body, *step, sub.as_ref(), log, *scroll, None);
+        Phase::Installing { step, sub, log, scroll, started, .. } => {
+            let anim = Anim { gauge: app.gauge, t: app.born.elapsed().as_secs_f64(), elapsed: started.elapsed() };
+            draw_progress(f, body, *step, sub.as_ref(), log, *scroll, None, anim);
             f.render_widget(
                 Line::styled(" Installing... don't turn off the computer   Up/Down/PgUp/PgDn scroll the log", Style::new().fg(DIM)),
                 footer,
             );
         }
-        Phase::Finished { ok, error, log, scroll, step } => {
+        Phase::Finished { ok, error, log, scroll, step, took } => {
             let step = if *ok { STEPS.len() } else { *step };
-            draw_progress(f, body, step, None, log, *scroll, Some((*ok, error.clone())));
+            let anim = Anim { gauge: if *ok { 1.0 } else { app.gauge }, t: app.born.elapsed().as_secs_f64(), elapsed: *took };
+            draw_progress(f, body, step, None, log, *scroll, Some((*ok, error.clone())), anim);
             let keys = if *ok {
                 " r reboot   q exit to shell   Up/Down scroll the log"
             } else {
@@ -1308,6 +1326,23 @@ fn draw_popup(f: &mut Frame, area: Rect, p: &mut Popup) {
     }
 }
 
+struct Anim {
+    gauge: f64,
+    t: f64,
+    elapsed: Duration,
+}
+
+const TIPS: &[&str] = &[
+    "w -Syu updates everything: Void's packages, Wired's kernel and Wired itself.",
+    "w -S name installs a package, w -Ss word searches, w -R name removes one.",
+    "With Btrfs, wired-snapshot rollback undoes the last update.",
+    "fetch shows what this machine is running.",
+    "The previous kernel stays in the boot menu, in case an update misbehaves.",
+    "No cable? wifi lists the networks around and connects to one.",
+    "The full install log ends up in /var/log/wired-install.log.",
+];
+
+#[allow(clippy::too_many_arguments)]
 fn draw_progress(
     f: &mut Frame,
     area: Rect,
@@ -1316,9 +1351,11 @@ fn draw_progress(
     log: &[String],
     scroll: usize,
     done: Option<(bool, Option<String>)>,
+    anim: Anim,
 ) {
-    let [top, gauge_area, log_area] = Layout::vertical([
+    let [top, gauge_area, tip_area, log_area] = Layout::vertical([
         Constraint::Length(STEPS.len() as u16 + 2),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(3),
     ])
@@ -1331,15 +1368,16 @@ fn draw_progress(
         .enumerate()
         .map(|(i, s)| {
             let (mark, style) = if ok || i < step {
-                ("[ok]", Style::new().fg(Color::Green))
+                ("[ √ ]".to_string(), Style::new().fg(Color::Green))
             } else if i == step && failed {
-                ("[!!]", Style::new().fg(Color::Red).bold())
+                ("[ × ]".to_string(), Style::new().fg(Color::Red).bold())
             } else if i == step && done.is_none() {
-                ("[..]", Style::new().fg(ACCENT).bold())
+                (format!("[{}]", guided::spinner(anim.t)), Style::new().fg(ACCENT).bold())
             } else {
-                ("[  ]", Style::new().fg(DIM))
+                ("[   ]".to_string(), Style::new().fg(DIM))
             };
-            let mut spans = vec![Span::styled(format!(" {mark} "), style), Span::raw(*s)];
+            let text_style = if i == step && done.is_none() { Style::new().fg(Color::White).bold() } else { Style::new() };
+            let mut spans = vec![Span::styled(format!(" {mark} "), style), Span::styled(*s, text_style)];
             if i == step
                 && done.is_none()
                 && let Some((_, label)) = sub
@@ -1349,6 +1387,8 @@ fn draw_progress(
             Line::from(spans)
         })
         .collect();
+    let secs = anim.elapsed.as_secs();
+    let clock = format!(" {:02}:{:02} ", secs / 60, secs % 60);
     let title = match &done {
         None => " Installing ".to_string(),
         Some((true, _)) => " Done! ".to_string(),
@@ -1359,18 +1399,46 @@ fn draw_progress(
         Some((false, _)) => Color::Red,
         None => ACCENT,
     };
-    f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title).border_style(Style::new().fg(border))), top);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(title)
+                .title_top(Line::styled(clock, Style::new().fg(DIM)).right_aligned())
+                .border_style(Style::new().fg(border)),
+        ),
+        top,
+    );
 
-    let within = if done.is_none() { sub.map(|s| s.0).unwrap_or(0.0) } else { 0.0 };
-    let ratio = if ok { 1.0 } else { ((step as f64 + within) / STEPS.len() as f64).min(1.0) };
-    let label = format!("{:.0}%", ratio * 100.0);
-    f.render_widget(Gauge::default().ratio(ratio).gauge_style(Style::new().fg(border)).label(label), gauge_area);
+    let ratio = if ok { 1.0 } else { anim.gauge.clamp(0.0, 1.0) };
+    let w = gauge_area.width.saturating_sub(8) as usize;
+    let filled = ((ratio * w as f64) as usize).min(w);
+    let mut bar = vec![Span::raw(" ")];
+    if filled > 0 {
+        let head = if done.is_none() { (anim.t * 18.0) as usize % (filled + 6) } else { usize::MAX };
+        for i in 0..filled {
+            let c = if i + 3 >= head && i <= head { Color::LightMagenta } else { border };
+            bar.push(Span::styled("█", Style::new().fg(c)));
+        }
+    }
+    bar.push(Span::styled("░".repeat(w - filled), Style::new().fg(Color::DarkGray)));
+    bar.push(Span::styled(format!(" {:>3.0}%", ratio * 100.0), Style::new().fg(border).bold()));
+    f.render_widget(Line::from(bar), gauge_area);
+
+    if done.is_none() {
+        let tip = TIPS[(anim.elapsed.as_secs() / 9) as usize % TIPS.len()];
+        f.render_widget(
+            Line::from(vec![Span::styled("  tip  ", Style::new().fg(ACCENT2)), Span::styled(tip, Style::new().fg(DIM))]),
+            tip_area,
+        );
+    }
 
     let mut head: Vec<Line> = Vec::new();
     match &done {
         Some((true, _)) if scroll == 0 => {
+            let glow = if ((anim.t * 2.0) as u64).is_multiple_of(2) { Color::LightGreen } else { Color::Green };
             head = vec![
-                Line::styled("Wired Linux was installed successfully.", Style::new().fg(Color::Green).bold()),
+                Line::styled(format!("√ Wired Linux was installed in {}:{:02}.", secs / 60, secs % 60), Style::new().fg(glow).bold()),
                 Line::raw(""),
                 Line::raw("Remove the installation media, then press r to reboot."),
                 Line::raw("Press q to go back to the live shell."),
@@ -1390,12 +1458,15 @@ fn draw_progress(
     let begin = end.saturating_sub(h);
     let mut text = head;
     if !matches!(&done, Some((true, _))) || scroll > 0 {
-        text.extend(log[begin..end].iter().map(|l| Line::raw(l.as_str())));
+        text.extend(log[begin..end].iter().map(|l| Line::styled(l.as_str(), Style::new().fg(Color::Gray))));
     }
     let title = if scroll > 0 {
         format!(" Log (lines {}-{} of {}, End to follow) ", begin + 1, end, log.len())
     } else {
         " Log ".to_string()
     };
-    f.render_widget(Paragraph::new(text).block(Block::bordered().title(title).border_style(Style::new().fg(DIM))), log_area);
+    f.render_widget(
+        Paragraph::new(text).block(Block::bordered().border_type(BorderType::Rounded).title(title).border_style(Style::new().fg(DIM))),
+        log_area,
+    );
 }

@@ -4,6 +4,7 @@
 /out/
 /dl/
 /installer/target/
+/installer/target-gui/
 *.img
 
 # private keys never go in git; the repo public key does

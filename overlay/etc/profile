@@ -12,6 +12,11 @@ alias ls='ls --color=auto'
 alias ll='ls -lah'
 alias ..='cd ..'
 
+if [ "$(tty)" = /dev/tty1 ] && [ ! -e /run/wired-gui ] && [ -x /usr/bin/wired-session ]; then
+    : > /run/wired-gui
+    wired-session
+fi
+
 # show the banner once per terminal
 if [ -z "$WIRED_WELCOMED" ]; then
     export WIRED_WELCOMED=1

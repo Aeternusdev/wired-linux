@@ -5,6 +5,27 @@ section of the version being released next to its ISO, so write it before releas
 
 ## Unreleased
 
+- **Graphical installer** (`wired-install-gui`): the ISO boots straight into a full-screen
+  installer with mouse, animations and a Wi-Fi list, in the style of the Windows and macOS
+  setups. Same steps as the text one: language and keyboard, network, disk with a picture of
+  the partitions, desktop, account, security, review, progress and restart. Falls back to the
+  text installer without a display driver; "text installer" in the boot menu skips it.
+  Its look is Wired's own: power lines across a dusk sky, the steps as nodes on a wire that
+  lights up as you go and carries the install's progress. Large screens get it scaled up.
+- The live system runs udev (eudev) for the graphical installer's input devices, and ships
+  the M+ 1p font and the xkb keyboard layouts.
+- **KDE Plasma** starts after the install: SDDM ran an X server that isn't installed; it now
+  uses its Wayland greeter.
+- **Guided installer**: `wired-install` now opens on a step-by-step mode (language, network,
+  disk, desktop, account, security, review) with a picture of the disk, a password strength
+  meter and animated transitions. The one-screen settings are still there ("advanced", `g` to
+  come back).
+- The install screen has a spinner, a smoother progress bar, the elapsed time and tips.
+- If an install into free space fails, the partition it created is removed again.
+- The installed system's console font follows the screen: Terminus 16x32 on high-resolution
+  screens instead of a tiny 8x16.
+- `test/run.sh nonet`: with no network card the installer must stop before writing to the disk
+  (part of the quick tests in CI).
 - `wired-install` checks that the mirror can be reached before touching the disk (the
   unattended mode too): without a network it used to erase the disk and then fail.
 - After a failed install, `b` goes back to the settings, with every choice kept.

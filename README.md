@@ -26,8 +26,9 @@ curl -O https://repo.lainiwakura.cc/iso/0.9.1/SHA256SUMS -O https://repo.lainiwa
 openssl dgst -sha256 -verify repo/wired-repo.pub.pem -signature SHA256SUMS.sig SHA256SUMS && sha256sum -c SHA256SUMS
 ```
 
-Write it to a USB stick (`dd`, see below, or Ventoy), boot it, connect (`wifi` if there's no
-cable) and run `wired-install`. It's a young distro made by one person: keep backups, and keep
+Write it to a USB stick (`dd`, see below, or Ventoy) and boot it: the graphical installer opens
+by itself (mouse and keyboard, Wi-Fi included). On machines where it can't start, the text
+installer (`wired-install`) opens instead. It's a young distro made by one person: keep backups, and keep
 another system around for a while. Status and plans: [ROADMAP.md](ROADMAP.md).
 
 The code is under the [MIT license](LICENSE); the packages it builds and installs keep their own
@@ -63,7 +64,7 @@ truncate -s 8G disk.img
 # UEFI (needs the ovmf package); drop -bios ... for BIOS
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd \
     -cdrom out/wired-linux-0.9.1.iso -drive file=disk.img,format=raw
-# in the live shell:  wired-install
+# the graphical installer opens; from the live shell: wired-install-gui or wired-install
 # then boot the installed system without the ISO:
 qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
 ```
@@ -80,9 +81,27 @@ sudo dd if=out/wired-linux-0.9.1.iso of=/dev/sdX bs=4M status=progress oflag=syn
 ```
 (or just drop the .iso on a Ventoy stick)
 
+## wired-install-gui
+
+The graphical installer the live system opens on its first screen: Rust + [Slint](https://slint.dev),
+drawn straight on the GPU's display (DRM/KMS, software rendering, no X or Wayland), with the mouse
+and keyboard through libinput. Same steps and the same install code as the text installer: welcome,
+language and keyboard (with a box to try the layout), network (Wi-Fi list), disk (a picture of the
+partitions, erase / alongside / replace), desktop, account, security, review, then the progress
+and a restart button.
+
+- It needs a display driver: Intel, AMD, NVIDIA (nouveau), virtual GPUs, or the firmware's
+  framebuffer (`simpledrm`) on anything else. Without one, or if it fails, the live system
+  falls back to the text installer; the boot menu's "text installer" entry skips it.
+- "Try it: open a terminal" leaves to the live shell; `wired-install-gui` brings it back.
+- Dead keys (´ + a) don't compose yet: type accented letters with the layout's own keys.
+- `wired-install-gui --screenshot DIR` renders every page to PNG without a display, with sample
+  data (how the screenshots for development are made).
+
 ## wired-install
 
-A Rust TUI (ratatui). Everything is editable from one settings screen:
+A Rust TUI (ratatui). It starts in a guided mode, one step at a time (language, network, disk,
+desktop, account, security, review); "All settings on one screen" (advanced) has everything:
 
 | Setting | Default |
 |---|---|
@@ -415,6 +434,9 @@ Without the `.pem`, the ISO is built with the repository disabled. `.gitignore` 
 | `CHANGELOG.md` | release notes per version (`./build.sh release` publishes them with the ISO) |
 | `kernel/revisions` | `linux-wired` package revision per kernel version (bump on config-only changes) |
 | `installer/` | `wired-install` source (Rust) |
+| `installer/src/gui/`, `installer/ui/` | `wired-install-gui`: Rust side and Slint interface (built with `--features gui`) |
+| `installer/vendor/i-slint-backend-linuxkms/` | Slint's KMS backend, patched: the software renderer draws in RAM and copies the frame to the screen (drawing straight into the framebuffer's uncached memory made it 2-3x slower) |
+| `overlay/usr/bin/wired-session` | live system's first screen: the graphical installer, else the text one |
 | `repo/` | Wired's package repository: URL + public signing key |
 | `packages/linux-wired/` | the kernel package's hooks (run `wired-kernel` after install/removal) |
 | `packages/wired-base/` | `wired-kernel`, `wired-snapshot`, runit services, dracut/xbps/D-Bus settings, login fetch; packaged with `w`, `fetch` and `wifi` |

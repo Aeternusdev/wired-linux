@@ -81,6 +81,7 @@ jobs:
         run: |
           if [ "$CASES" = quick ]; then
             rc=0
+            test/run.sh nonet || rc=1
             test/run.sh uefi none || rc=1
             test/run.sh bios none || rc=1
             test/run.sh uefi none btrfs,luks,file || rc=1

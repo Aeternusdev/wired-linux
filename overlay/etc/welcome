@@ -2,7 +2,7 @@
 
   To install it:
     1. Connect to the internet: a cable just works; for Wi-Fi run  wifi
-    2. Run  wired-install
+    2. Run  wired-install-gui  (graphical, with the mouse) or  wired-install  (text)
 
   By hand, like Arch or Gentoo: see wired-strap --help (and the guide in the README)
 

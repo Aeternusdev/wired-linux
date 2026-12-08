@@ -1,0 +1,24 @@
+#!/bin/sh
+grep -qw wired.text /proc/cmdline && exit 0
+[ -r /sys/firmware/qemu_fw_cfg/by_name/opt/wired/install.conf/raw ] && exit 0
+[ -e /dev/dri/card0 ] || exit 0
+if [ -z "$SLINT_SCALE_FACTOR" ]; then
+    height=$(head -qn 1 /sys/class/drm/card*-*/modes 2>/dev/null | sed -n 's/^[0-9]*x\([0-9]*\).*/\1/p' | sort -n | tail -n 1)
+    if [ "${height:-0}" -ge 2000 ]; then
+        export SLINT_SCALE_FACTOR=2
+    elif [ "${height:-0}" -ge 1400 ]; then
+        export SLINT_SCALE_FACTOR=1.5
+    fi
+fi
+wired-install-gui 2>/tmp/wired-install-gui.log
+case $? in
+    10) sync; reboot; sleep 30 ;;
+    20) ;;
+    *)
+        printf '\033[H\033[2J'
+        echo "The graphical installer couldn't start (details: /tmp/wired-install-gui.log)."
+        echo "Opening the text installer..."
+        sleep 3
+        wired-install
+        ;;
+esac

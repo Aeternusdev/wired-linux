@@ -6,6 +6,7 @@
 #   test/run.sh uefi none btrfs,luks  + options: btrfs luks zram file partition noswap steam
 #   test/run.sh disks                 the disk options without a desktop (btrfs, LUKS, swap kinds)
 #   test/run.sh all                   everything: every desktop, both firmwares, the disk options
+#   test/run.sh nonet                 no network: the installer must stop before touching the disk
 #
 # For each case:
 #   1. boots the newest ISO in out/ with an install.conf handed over through QEMU's fw_cfg: the
@@ -166,18 +167,49 @@ EOC
     return 1
 }
 
+nonet() {
+    local dir=test/logs/nonet
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    truncate -s 20G "$dir/disk.img"
+    printf '# test/run.sh — no network\ndisk = "/dev/vda"\nroot_password = "wired"\ndesktop = "none"\nmirror = "%s"\n' \
+        "$MIRROR" > "$dir/install.conf"
+    local q=(qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 2G -no-reboot -nic none
+        -drive "file=$dir/disk.img,format=raw,if=none,id=hd0" -device virtio-blk-pci,drive=hd0,bootindex=2
+        -drive "file=$ISO,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bootindex=1
+        -fw_cfg "name=opt/wired/install.conf,file=$dir/install.conf")
+    [ -n "${SHOW:-}" ] || q+=(-display none)
+    log "[nonet] installing with no network card (log: $dir/install.log)"
+    vm 600 "$dir/install.log" "" "${q[@]}"
+    if ! grep -q 'WIRED-INSTALL: FAIL (no network' "$dir/install.log"; then
+        log "[nonet] FAIL: the installer didn't stop for the missing network"
+        return 1
+    fi
+    if [ "$(du -k "$dir/disk.img" | cut -f1)" != 0 ] ||
+        ! cmp -s -n 1048576 "$dir/disk.img" /dev/zero; then
+        log "[nonet] FAIL: the disk was written to"
+        return 1
+    fi
+    log "[nonet] PASS (stopped before touching the disk)"
+}
+
 DISKS=("uefi none btrfs,luks,file" "bios none btrfs,partition" "uefi none luks" "uefi none noswap")
 cases=()
 case "${1:-uefi}" in
-    all) cases=("uefi none" "bios none" "${DISKS[@]}" "uefi gnome" "uefi plasma" "uefi xfce"
+    all) cases=("nonet" "uefi none" "bios none" "${DISKS[@]}" "uefi gnome" "uefi plasma" "uefi xfce"
                 "uefi sway steam" "uefi labwc btrfs,luks") ;;
+    nonet) cases=("nonet") ;;
     disks) cases=("${DISKS[@]}") ;;
     uefi|bios) cases=("${1:-uefi} ${2:-none} ${3:-}") ;;
-    *) die "usage: test/run.sh [uefi|bios] [desktop] [options] | disks | all  (see --help)" ;;
+    *) die "usage: test/run.sh [uefi|bios] [desktop] [options] | disks | nonet | all  (see --help)" ;;
 esac
 
 passed=0 failed=()
 for c in "${cases[@]}"; do
+    if [ "$c" = nonet ]; then
+        if nonet; then passed=$((passed + 1)); else failed+=("$c"); fi
+        continue
+    fi
     # shellcheck disable=SC2086
     if one $c; then passed=$((passed + 1)); else failed+=("$c"); fi
 done

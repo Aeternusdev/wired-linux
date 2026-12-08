@@ -1,0 +1,1320 @@
+import { ComboBox, ScrollView, ListView } from "std-widgets.slint";
+
+export struct DiskItem { title: string, detail: string }
+export struct Segment { label: string, kind: string, frac: float, target: bool }
+export struct WifiItem { name: string, signal: int, secure: bool }
+export struct SummaryRow { label: string, value: string }
+
+global Theme {
+    out property <color> sky: #1d1636;
+    out property <color> ink: #100c1e;
+    out property <color> raised: #2a2147;
+    out property <color> line: #463a6e;
+    out property <color> paper: #efe8dc;
+    out property <color> dim: #b3a7cc;
+    out property <color> faint: #7d7099;
+    out property <color> sodium: #f5a524;
+    out property <color> sodium-ink: #22160a;
+    out property <color> signal: #e04848;
+    out property <color> ok: #8fd19e;
+    out property <length> margin: 72px;
+}
+
+component Btn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> quiet: false;
+    in property <bool> enabled: true;
+    in property <length> min-w: 112px;
+    callback clicked;
+    min-width: max(min-w, txt.preferred-width + 44px);
+    height: 44px;
+    border-radius: 4px;
+    property <color> fill: danger ? Theme.signal : primary ? Theme.sodium : quiet ? transparent : Theme.raised;
+    background: !enabled ? Theme.raised.transparentize(0.5) : ta.pressed ? fill.darker(0.2) : ta.has-hover ? (quiet ? Theme.raised : fill.brighter(0.12)) : fill;
+    border-width: (primary || danger || quiet) ? 0 : 1px;
+    border-color: Theme.line;
+    animate background { duration: 120ms; }
+    Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: 7px;
+        border-width: fs.has-focus ? 2px : 0;
+        border-color: Theme.sodium.transparentize(0.3);
+    }
+    txt := Text {
+        text: label;
+        color: !enabled ? Theme.faint : primary ? Theme.sodium-ink : danger ? #ffffff : Theme.paper;
+        font-size: 16px;
+        font-weight: primary || danger ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Node inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    border-width: 2px;
+    border-color: on ? Theme.sodium : enabled ? Theme.dim : Theme.faint;
+    background: transparent;
+    animate border-color { duration: 160ms; }
+    Rectangle {
+        width: on ? 8px : 0px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.sodium;
+        animate width { duration: 180ms; easing: ease-out; }
+    }
+}
+
+component Option inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> aside;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback clicked;
+    min-height: lay.preferred-height;
+    border-radius: 4px;
+    background: selected ? Theme.raised : ta.has-hover && enabled ? Theme.raised.transparentize(0.5) : transparent;
+    animate background { duration: 140ms; }
+    Rectangle {
+        x: 0;
+        width: selected ? 3px : 0px;
+        background: Theme.sodium;
+        animate width { duration: 160ms; }
+    }
+    Rectangle {
+        border-radius: 6px;
+        border-width: fs.has-focus ? 2px : 0;
+        border-color: Theme.sodium.transparentize(0.3);
+    }
+    lay := HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 3px;
+            Node { on: root.selected; enabled: root.enabled; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: !root.enabled ? Theme.faint : Theme.paper;
+                font-size: 17px;
+                font-weight: 500;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                color: root.enabled ? Theme.dim : Theme.faint;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+        }
+        if root.aside != "": Text {
+            text: root.aside;
+            color: Theme.faint;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Switch inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in-out property <bool> checked;
+    callback toggled(bool);
+    min-height: lay.preferred-height;
+    border-radius: 4px;
+    background: ta.has-hover ? Theme.raised.transparentize(0.5) : transparent;
+    animate background { duration: 140ms; }
+    Rectangle {
+        border-radius: 6px;
+        border-width: fs.has-focus ? 2px : 0;
+        border-color: Theme.sodium.transparentize(0.3);
+    }
+    lay := HorizontalLayout {
+        padding: 14px;
+        padding-left: 18px;
+        spacing: 20px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.title; color: Theme.paper; font-size: 17px; font-weight: 500; }
+            Text { text: root.detail; color: Theme.dim; font-size: 14px; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 26px;
+                border-radius: 13px;
+                background: root.checked ? Theme.sodium : Theme.ink;
+                border-width: root.checked ? 0 : 1px;
+                border-color: Theme.line;
+                animate background { duration: 160ms; }
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    y: 4px;
+                    x: root.checked ? parent.width - self.width - 4px : 4px;
+                    border-radius: 9px;
+                    background: root.checked ? Theme.sodium-ink : Theme.dim;
+                    animate x { duration: 180ms; easing: ease-out; }
+                }
+            }
+        }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> password;
+    in property <string> placeholder;
+    in-out property <string> text;
+    callback edited(string);
+    callback accepted();
+    spacing: 8px;
+    Text { text: root.label; color: Theme.dim; font-size: 14px; }
+    Rectangle {
+        height: 44px;
+        border-radius: 4px;
+        background: Theme.ink.transparentize(0.35);
+        clip: true;
+        Rectangle {
+            y: parent.height - self.height;
+            height: ti.has-focus ? 2px : 1px;
+            background: ti.has-focus ? Theme.sodium : Theme.line;
+        }
+        if root.text == "": Text {
+            x: 14px;
+            height: parent.height;
+            text: root.placeholder;
+            color: Theme.faint;
+            font-size: 16px;
+            vertical-alignment: center;
+        }
+        ti := TextInput {
+            x: 14px;
+            width: parent.width - 28px;
+            height: parent.height;
+            single-line: true;
+            vertical-alignment: center;
+            font-size: 16px;
+            color: Theme.paper;
+            selection-background-color: Theme.sodium.transparentize(0.55);
+            selection-foreground-color: Theme.paper;
+            input-type: root.password ? InputType.password : InputType.text;
+            text <=> root.text;
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(); }
+        }
+    }
+}
+
+component Dropdown inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> model;
+    in-out property <int> current-index;
+    callback selected(int);
+    spacing: 8px;
+    Text { text: root.label; color: Theme.dim; font-size: 14px; }
+    ComboBox {
+        model: root.model;
+        current-index <=> root.current-index;
+        selected => { root.selected(self.current-index); }
+    }
+}
+
+component Heading inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 10px;
+    Text { text: root.title; color: Theme.paper; font-size: 38px; font-weight: 300; wrap: word-wrap; }
+    if root.subtitle != "": Text { text: root.subtitle; color: Theme.dim; font-size: 17px; wrap: word-wrap; }
+}
+
+component Page inherits Rectangle {
+    in property <int> index;
+    in property <int> current;
+    property <bool> active: index == current;
+    opacity: active ? 1 : 0;
+    x: active ? 0px : (index < current ? -40px : 40px);
+    visible: self.opacity > 0.01;
+    animate opacity { duration: 220ms; easing: ease-out; }
+    animate x { duration: 320ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+}
+
+component Blink inherits HorizontalLayout {
+    spacing: 6px;
+    property <duration> t: animation-tick();
+    for i in 3: Rectangle {
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Theme.sodium;
+        opacity: 0.25 + 0.75 * max(0, sin((t / 1ms) * 0.36deg - i * 50deg));
+    }
+}
+
+component Wire inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> step;
+    in property <float> lit;
+    in property <bool> show-nodes;
+    in property <bool> flowing;
+    in property <bool> broken;
+    property <length> x0: 116px;
+    property <length> y0: 84px;
+    property <length> sag: 46px;
+    property <length> span: root.width - 2 * root.x0;
+    property <int> n: root.labels.length;
+    property <float> shown-lit: root.lit;
+    animate shown-lit { duration: 700ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        stroke: #08060f;
+        stroke-width: 2.5px;
+        MoveTo { x: root.x0 / 1px; y: root.y0 / 1px; }
+        QuadraticTo {
+            control-x: root.width / 2px;
+            control-y: (root.y0 + 2 * root.sag) / 1px;
+            x: (root.width - root.x0) / 1px;
+            y: root.y0 / 1px;
+        }
+    }
+    Rectangle {
+        x: 0;
+        width: root.x0 + root.shown-lit * root.span;
+        height: root.height;
+        clip: true;
+        Path {
+            x: 0;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            stroke: root.broken ? Theme.signal : Theme.sodium;
+            stroke-width: 3px;
+            MoveTo { x: root.x0 / 1px; y: root.y0 / 1px; }
+            QuadraticTo {
+                control-x: root.width / 2px;
+                control-y: (root.y0 + 2 * root.sag) / 1px;
+                x: (root.width - root.x0) / 1px;
+                y: root.y0 / 1px;
+            }
+        }
+    }
+    if root.flowing: Rectangle {
+        property <float> phase: mod(animation-tick() / 1ms, 1400) / 1400;
+        property <float> t: root.shown-lit * self.phase;
+        x: root.x0 + self.t * root.span - self.width / 2;
+        y: root.y0 + 4 * root.sag * self.t * (1 - self.t) - self.height / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: #fff3d6;
+        opacity: 0.35 + 0.65 * self.phase;
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            border-radius: 14px;
+            background: Theme.sodium.transparentize(0.7);
+        }
+    }
+    for label[i] in root.labels: Rectangle {
+        property <float> t: 0.06 + i * 0.88 / max(1, root.n - 1);
+        property <length> cx: root.x0 + self.t * root.span;
+        property <length> cy: root.y0 + 4 * root.sag * self.t * (1 - self.t);
+        property <bool> past: i < root.step;
+        property <bool> here: i == root.step;
+        opacity: root.show-nodes ? 1 : 0;
+        animate opacity { duration: 400ms; }
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        Rectangle {
+            x: parent.cx - self.width / 2;
+            y: parent.cy - self.height / 2;
+            width: parent.here ? 22px : 14px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: parent.past || parent.here ? Theme.sodium : Theme.sky;
+            border-width: parent.past || parent.here ? 0 : 2px;
+            border-color: Theme.faint;
+            animate width { duration: 260ms; easing: ease-out; }
+            animate background { duration: 260ms; }
+            if parent.here: Rectangle {
+                width: 46px;
+                height: 46px;
+                border-radius: 23px;
+                background: Theme.sodium.transparentize(0.82);
+            }
+        }
+        Text {
+            x: parent.cx - self.width / 2;
+            y: parent.cy + 20px;
+            text: label;
+            font-size: 14px;
+            font-weight: parent.here ? 700 : 400;
+            color: parent.here ? Theme.paper : parent.past ? Theme.dim : Theme.faint;
+        }
+    }
+}
+
+component SegmentBar inherits Rectangle {
+    in property <[Segment]> segments;
+    in property <float> reveal: 1;
+    property <float> grow: reveal;
+    animate grow { duration: 800ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    height: 52px;
+    border-radius: 4px;
+    clip: true;
+    background: Theme.ink;
+    HorizontalLayout {
+        spacing: 2px;
+        for s in root.segments: Rectangle {
+            horizontal-stretch: s.frac;
+            min-width: 4px;
+            background: s.kind == "free" ? Theme.ink : s.kind == "wired" ? Theme.raised : s.kind == "efi" ? #4b7f8c : s.kind == "swap" ? #8c7a4b : s.kind == "bios" ? #4a4060 : s.kind == "windows" ? #5a6fa8 : #5c8a6a;
+            if s.kind == "free" && !s.target: Rectangle {
+                border-width: 1px;
+                border-color: Theme.line;
+            }
+            if s.target: Rectangle {
+                x: 0;
+                width: root.grow * parent.width;
+                height: parent.height;
+                background: Theme.sodium;
+            }
+            if s.target: Text {
+                text: "Wired Linux";
+                color: Theme.sodium-ink;
+                font-size: 15px;
+                font-weight: 700;
+                visible: parent.width > 110px;
+            }
+        }
+    }
+}
+
+component Screen inherits Rectangle {
+    in property <int> kind;
+    property <color> desk: #3a2f5e;
+    property <color> win: #cfc6b8;
+    property <color> bar: #120e22;
+    border-radius: 6px;
+    background: desk;
+    border-width: 8px;
+    border-color: #0c0918;
+    clip: true;
+    property <length> w: self.width - 16px;
+    property <length> h: self.height - 16px;
+    Rectangle {
+        x: 8px;
+        y: 8px;
+        width: root.w;
+        height: root.h;
+        if root.kind == 0: Rectangle {
+            Rectangle { y: 0; height: 14px; background: root.bar; }
+            Rectangle { x: parent.width / 2 - 18px; y: 4px; width: 36px; height: 6px; border-radius: 3px; background: Theme.dim; }
+            Rectangle {
+                x: parent.width * 0.18;
+                y: 40px;
+                width: parent.width * 0.64;
+                height: parent.height * 0.62;
+                border-radius: 8px;
+                background: root.win;
+                Rectangle { y: 0; height: 22px; background: #e8e2d8; border-radius: 8px; }
+            }
+            Rectangle { x: parent.width / 2 - 90px; y: parent.height - 34px; width: 180px; height: 26px; border-radius: 13px; background: #120e22c0; }
+        }
+        if root.kind == 1: Rectangle {
+            Rectangle {
+                x: parent.width * 0.08;
+                y: 26px;
+                width: parent.width * 0.52;
+                height: parent.height * 0.55;
+                border-radius: 4px;
+                background: #9fb3d1;
+                Rectangle { y: 0; height: 18px; background: #e8edf5; }
+            }
+            Rectangle {
+                x: parent.width * 0.38;
+                y: parent.height * 0.28;
+                width: parent.width * 0.5;
+                height: parent.height * 0.5;
+                border-radius: 4px;
+                background: root.win;
+                Rectangle { y: 0; height: 18px; background: #e8e2d8; }
+            }
+            Rectangle {
+                y: parent.height - 26px;
+                height: 26px;
+                background: root.bar;
+                for i in 4: Rectangle { x: 10px + i * 26px; y: 5px; width: 16px; height: 16px; border-radius: 3px; background: i == 0 ? Theme.sodium : Theme.faint; }
+                Rectangle { x: parent.width - 46px; y: 9px; width: 36px; height: 8px; border-radius: 2px; background: Theme.dim; }
+            }
+        }
+        if root.kind == 2: Rectangle {
+            Rectangle {
+                y: 0;
+                height: 18px;
+                background: root.bar;
+                Rectangle { x: 8px; y: 5px; width: 40px; height: 8px; border-radius: 2px; background: Theme.dim; }
+                Rectangle { x: parent.width - 44px; y: 5px; width: 36px; height: 8px; border-radius: 2px; background: Theme.dim; }
+            }
+            Rectangle {
+                x: parent.width * 0.14;
+                y: 40px;
+                width: parent.width * 0.6;
+                height: parent.height * 0.55;
+                border-radius: 2px;
+                background: root.win;
+                Rectangle { y: 0; height: 18px; background: #6f8fb8; }
+            }
+            Rectangle {
+                x: parent.width / 2 - 70px;
+                y: parent.height - 30px;
+                width: 140px;
+                height: 24px;
+                border-radius: 4px;
+                background: root.bar;
+                for i in 5: Rectangle { x: 8px + i * 26px; y: 4px; width: 16px; height: 16px; border-radius: 3px; background: Theme.faint; }
+            }
+        }
+        if root.kind == 3: Rectangle {
+            Rectangle {
+                y: 0;
+                height: 14px;
+                background: root.bar;
+                for i in 4: Rectangle { x: 4px + i * 14px; y: 2px; width: 10px; height: 10px; background: i == 0 ? Theme.sodium : Theme.faint; }
+            }
+            Rectangle {
+                x: 4px;
+                y: 18px;
+                width: parent.width * 0.5 - 6px;
+                height: parent.height - 22px;
+                background: #1a1430;
+                border-width: 2px;
+                border-color: Theme.sodium;
+                for i in 7: Rectangle { x: 8px; y: 8px + i * 12px; width: min(parent.width - 16px, (i * 37 + 40) * 1px); height: 5px; background: i == 0 ? Theme.ok : Theme.dim; opacity: 0.8; }
+            }
+            Rectangle { x: parent.width * 0.5 + 2px; y: 18px; width: parent.width * 0.5 - 6px; height: (parent.height - 26px) / 2; background: root.win; }
+            Rectangle { x: parent.width * 0.5 + 2px; y: 22px + (parent.height - 26px) / 2; width: parent.width * 0.5 - 6px; height: (parent.height - 26px) / 2; background: #9fb3d1; }
+        }
+        if root.kind == 4: Rectangle {
+            Rectangle {
+                x: parent.width * 0.1;
+                y: 30px;
+                width: parent.width * 0.5;
+                height: parent.height * 0.5;
+                border-radius: 3px;
+                background: #9fb3d1;
+                Rectangle { y: 0; height: 16px; background: #2a2440; }
+            }
+            Rectangle {
+                x: parent.width * 0.42;
+                y: parent.height * 0.36;
+                width: parent.width * 0.46;
+                height: parent.height * 0.48;
+                border-radius: 3px;
+                background: root.win;
+                Rectangle { y: 0; height: 16px; background: #2a2440; }
+            }
+            Rectangle {
+                x: parent.width * 0.68;
+                y: 18px;
+                width: 90px;
+                height: 84px;
+                background: #241d3a;
+                border-width: 1px;
+                border-color: Theme.line;
+                for i in 5: Rectangle { x: 8px; y: 8px + i * 15px; width: 60px; height: 6px; background: i == 1 ? Theme.sodium : Theme.dim; }
+            }
+        }
+        if root.kind == 5: Rectangle {
+            background: #0c0918;
+            for i in 9: Rectangle {
+                x: 14px;
+                y: 16px + i * 16px;
+                width: i == 8 ? 10px : (mod(i * 53, 170) + 60) * 1px;
+                height: 7px;
+                background: i == 8 ? Theme.sodium : mod(i, 3) == 0 ? Theme.ok : Theme.dim;
+                opacity: 0.85;
+            }
+        }
+    }
+}
+
+export component Installer inherits Window {
+    title: "Install Wired Linux";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    background: Theme.sky;
+    default-font-family: "M+ 1p";
+    default-font-size: 16px;
+
+    in-out property <int> page: 0;
+    in property <string> version: "Wired Linux";
+    in-out property <string> error;
+
+    in property <[string]> keymaps;
+    in property <[string]> locales;
+    in property <[string]> regions;
+    in property <[string]> cities;
+    in-out property <int> keymap-index;
+    in-out property <int> locale-index;
+    in-out property <int> region-index;
+    in-out property <int> city-index;
+    in-out property <string> try-text;
+    callback keymap-selected(int);
+    callback locale-selected(int);
+    callback region-selected(int);
+    callback city-selected(int);
+
+    in property <int> net-state;
+    in property <string> net-detail;
+    in property <bool> link-up;
+    in property <bool> wifi-available;
+    in property <bool> wifi-busy;
+    in property <string> wifi-status;
+    in property <[WifiItem]> wifi;
+    in-out property <string> wifi-password;
+    in-out property <string> wifi-selected;
+    callback recheck();
+    callback wifi-scan();
+    callback wifi-connect(string, string);
+
+    in property <[DiskItem]> disks;
+    in property <int> disk-index;
+    in property <int> mode;
+    in property <bool> share-ok;
+    in property <string> share-why;
+    in property <[Segment]> segments;
+    in property <[Segment]> legend;
+    in property <float> bar-reveal: 1;
+    in property <string> disk-note;
+    in property <bool> disk-danger;
+    in property <[string]> targets;
+    in-out property <int> target-index;
+    in property <[string]> esps;
+    in-out property <int> esp-index;
+    callback pick-disk(int);
+    callback pick-mode(int);
+    callback pick-target(int);
+    callback pick-esp(int);
+
+    in property <int> desktop;
+    in property <bool> steam;
+    in property <string> desktop-space;
+    in property <bool> desktop-space-ok;
+    callback pick-desktop(int);
+    callback set-steam(bool);
+
+    in-out property <string> username;
+    in-out property <string> password;
+    in-out property <string> password2;
+    in-out property <string> hostname;
+    in-out property <bool> root-same: true;
+    in-out property <string> root-pw;
+    in-out property <string> root-pw2;
+    in property <int> strength;
+    callback password-edited(string);
+
+    in-out property <bool> encrypt;
+    in-out property <bool> btrfs;
+    in-out property <string> luks;
+    in-out property <string> luks2;
+
+    in property <[SummaryRow]> summary;
+    in property <string> review-note;
+    in property <bool> review-danger;
+    in property <bool> busy;
+
+    in-out property <bool> confirm-open;
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    in property <string> confirm-button;
+    in property <bool> confirm-danger;
+    callback confirmed();
+
+    in property <float> progress;
+    in property <string> step-text;
+    in property <string> sub-text;
+    in property <string> elapsed;
+    in property <string> tip;
+    in property <[string]> log;
+    in-out property <bool> show-log;
+    in property <bool> failed;
+    in property <string> fail-text;
+    in property <string> took;
+
+    callback next();
+    callback back();
+    callback terminal();
+    callback reboot();
+    callback retry();
+
+    in property <image> backdrop;
+    callback resized(length, length);
+    changed width => { root.resized(self.width, self.height); }
+    changed height => { root.resized(self.width, self.height); }
+
+    property <[string]> steps: ["Welcome", "Language", "Network", "Disk", "Desktop", "Account", "Security", "Review", "Install"];
+    property <int> step: min(page, 8);
+    property <length> left: max(Theme.margin, root.width * 0.09);
+    property <length> column: min(640px, root.width * 0.46);
+    property <length> top: 188px;
+    property <length> foot: 104px;
+    property <float> wire-lit: root.page == 8 ? root.progress : root.page >= 9 ? 1 : (0.06 + root.step * 0.88 / 8);
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.backdrop;
+        image-fit: fill;
+    }
+
+    Wire {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 190px;
+        labels: root.steps;
+        step: root.page >= 9 ? 9 : root.step;
+        lit: root.page == 0 ? 0 : root.wire-lit;
+        show-nodes: root.page >= 1 && root.page != 8;
+        flowing: root.page == 8 && !root.failed;
+        broken: root.page == 8 && root.failed;
+    }
+
+    Rectangle {
+        x: 0;
+        y: root.top;
+        width: root.width;
+        height: root.height - root.top - root.foot;
+
+        Page {
+            index: 0;
+            current: root.page;
+            VerticalLayout {
+                x: root.left;
+                width: min(860px, root.width - 2 * root.left);
+                alignment: center;
+                spacing: 0;
+                Text {
+                    text: "Wired Linux";
+                    color: Theme.paper;
+                    font-size: min(120px, root.width * 0.085);
+                    font-weight: 300;
+                    letter-spacing: -2px;
+                }
+                Rectangle { height: 8px; }
+                Text {
+                    text: "A small Linux with its own kernel, on a Void base. Installing it takes 5 to 20 minutes and needs the internet.";
+                    color: Theme.dim;
+                    font-size: 20px;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 40px; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 14px;
+                    Btn { label: "Install Wired Linux"; primary: true; min-w: 220px; clicked => { root.next(); } }
+                    Btn { label: "Try it in a terminal"; quiet: true; clicked => { root.terminal(); } }
+                }
+            }
+        }
+
+        Page {
+            index: 1;
+            current: root.page;
+            VerticalLayout {
+                x: root.left;
+                width: root.column;
+                spacing: 28px;
+                alignment: start;
+                Heading { title: "Language and keyboard"; subtitle: "Pick the keyboard first: your passwords are typed with it."; }
+                Dropdown { label: "Keyboard layout"; model: root.keymaps; current-index <=> root.keymap-index; selected(i) => { root.keymap-selected(i); } }
+                Field { label: "Type here to check the layout"; placeholder: "ç ã é ñ ß @ €"; text <=> root.try-text; }
+                Dropdown { label: "Language"; model: root.locales; current-index <=> root.locale-index; selected(i) => { root.locale-selected(i); } }
+                HorizontalLayout {
+                    spacing: 20px;
+                    Dropdown { label: "Region"; model: root.regions; current-index <=> root.region-index; selected(i) => { root.region-selected(i); } }
+                    Dropdown { label: "Time zone"; model: root.cities; current-index <=> root.city-index; selected(i) => { root.city-selected(i); } }
+                }
+            }
+        }
+
+        Page {
+            index: 2;
+            current: root.page;
+            VerticalLayout {
+                x: root.left;
+                width: root.column;
+                spacing: 24px;
+                alignment: start;
+                Heading { title: "Internet"; subtitle: "Wired Linux is downloaded while it installs."; }
+                HorizontalLayout {
+                    spacing: 16px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 14px;
+                            height: 14px;
+                            border-radius: 7px;
+                            background: root.net-state == 1 ? Theme.ok : root.net-state == 2 ? Theme.signal : Theme.faint;
+                            animate background { duration: 240ms; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            Text {
+                                text: root.net-state == 0 ? "Checking the connection" : root.net-state == 1 ? "Connected" : "Not connected";
+                                color: Theme.paper;
+                                font-size: 20px;
+                                font-weight: 500;
+                            }
+                            if root.net-state == 0 && root.page == 2: VerticalLayout {
+                                alignment: center;
+                                Blink { }
+                            }
+                        }
+                        Text { text: root.net-detail; color: Theme.dim; font-size: 14px; wrap: word-wrap; }
+                    }
+                    if root.net-state != 0: VerticalLayout {
+                        alignment: center;
+                        Btn { label: "Check again"; quiet: true; clicked => { root.recheck(); } }
+                    }
+                }
+                if root.wifi-available: VerticalLayout {
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: "Wi-Fi networks"; color: Theme.paper; font-size: 18px; font-weight: 500; vertical-alignment: center; }
+                        if root.wifi-busy && root.page == 2: VerticalLayout {
+                            alignment: center;
+                            Blink { }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Btn { label: "Scan again"; quiet: true; clicked => { root.wifi-scan(); } }
+                    }
+                    Rectangle {
+                        height: 232px;
+                        border-radius: 4px;
+                        background: Theme.ink.transparentize(0.35);
+                        ListView {
+                            for w in root.wifi: Rectangle {
+                                height: 46px;
+                                background: root.wifi-selected == w.name ? Theme.raised : wta.has-hover ? Theme.raised.transparentize(0.5) : transparent;
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    spacing: 14px;
+                                    HorizontalLayout {
+                                        spacing: 3px;
+                                        width: 26px;
+                                        alignment: start;
+                                        for b in 4: Rectangle {
+                                            width: 4px;
+                                            height: 6px + b * 4px;
+                                            y: parent.height / 2 + 10px - self.height;
+                                            background: b < w.signal ? Theme.sodium : Theme.line;
+                                        }
+                                    }
+                                    Text { text: w.name; color: Theme.paper; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text { text: w.secure ? "Password" : "Open"; color: Theme.faint; font-size: 13px; vertical-alignment: center; }
+                                }
+                                wta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.wifi-selected = w.name;
+                                        root.wifi-password = "";
+                                        if !w.secure {
+                                            root.wifi-connect(w.name, "");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.wifi-selected != "": HorizontalLayout {
+                        spacing: 12px;
+                        Field {
+                            label: "Password for " + root.wifi-selected;
+                            password: true;
+                            text <=> root.wifi-password;
+                            accepted => { root.wifi-connect(root.wifi-selected, root.wifi-password); }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            Btn { label: "Connect"; primary: true; enabled: !root.wifi-busy; clicked => { root.wifi-connect(root.wifi-selected, root.wifi-password); } }
+                        }
+                    }
+                    if root.wifi-status != "": Text { text: root.wifi-status; color: Theme.dim; font-size: 14px; }
+                }
+            }
+        }
+
+        Page {
+            index: 3;
+            current: root.page;
+            ScrollView {
+                x: root.left - 18px;
+                width: root.width - 2 * root.left + 36px;
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 22px;
+                    alignment: start;
+                    Heading { title: "Where it goes"; subtitle: "Nothing is written until you confirm on the last step."; }
+                    HorizontalLayout {
+                        spacing: max(48px, root.width * 0.05);
+                        VerticalLayout {
+                            width: root.column;
+                            spacing: 4px;
+                            alignment: start;
+                            Text { text: "Disk"; color: Theme.dim; font-size: 14px; }
+                            for d[i] in root.disks: Option {
+                                title: d.title;
+                                detail: d.detail;
+                                selected: i == root.disk-index;
+                                clicked => { root.pick-disk(i); }
+                            }
+                            if root.disk-index >= 0: VerticalLayout {
+                                padding-top: 14px;
+                                spacing: 4px;
+                                Text { text: "How"; color: Theme.dim; font-size: 14px; }
+                                Option { title: "Erase the disk"; detail: root.mode == 0 ? "Wired Linux takes all of it" : ""; selected: root.mode == 0; clicked => { root.pick-mode(0); } }
+                                Option { title: "Alongside"; detail: !root.share-ok ? root.share-why : root.mode == 1 ? "In the free space, next to what's there" : ""; enabled: root.share-ok; selected: root.mode == 1; clicked => { root.pick-mode(1); } }
+                                Option { title: "Replace a partition"; detail: !root.share-ok ? root.share-why : root.mode == 2 ? "Formats one partition, keeps the rest" : ""; enabled: root.share-ok; selected: root.mode == 2; clicked => { root.pick-mode(2); } }
+                            }
+                        }
+                        if root.disk-index >= 0: VerticalLayout {
+                            spacing: 14px;
+                            alignment: start;
+                            horizontal-stretch: 1;
+                            Text { text: "After the install"; color: Theme.dim; font-size: 14px; }
+                            SegmentBar { segments: root.segments; reveal: root.bar-reveal; }
+                            HorizontalLayout {
+                                spacing: 20px;
+                                alignment: start;
+                                for s in root.legend: HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 12px;
+                                            height: 12px;
+                                            background: s.target ? Theme.sodium : s.kind == "efi" ? #4b7f8c : s.kind == "swap" ? #8c7a4b : s.kind == "bios" ? #4a4060 : s.kind == "windows" ? #5a6fa8 : #5c8a6a;
+                                        }
+                                    }
+                                    Text { text: s.label; color: s.target ? Theme.paper : Theme.dim; font-size: 14px; }
+                                }
+                            }
+                            Text {
+                                text: root.disk-note;
+                                color: root.disk-danger ? Theme.signal : Theme.ok;
+                                font-size: 15px;
+                                wrap: word-wrap;
+                            }
+                            if root.mode != 0: VerticalLayout {
+                                padding-top: 6px;
+                                spacing: 14px;
+                                Dropdown { label: root.mode == 1 ? "Free space to use" : "Partition to replace"; model: root.targets; current-index <=> root.target-index; selected(i) => { root.pick-target(i); } }
+                                Dropdown { label: "EFI partition, shared"; model: root.esps; current-index <=> root.esp-index; selected(i) => { root.pick-esp(i); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Page {
+            index: 4;
+            current: root.page;
+            HorizontalLayout {
+                x: root.left;
+                width: root.width - 2 * root.left;
+                spacing: max(48px, root.width * 0.05);
+                VerticalLayout {
+                    width: root.column;
+                    spacing: 4px;
+                    alignment: start;
+                    Heading { title: "Desktop"; subtitle: "What you see after logging in. Add others later with w -S."; }
+                    Rectangle { height: 18px; }
+                    Option { title: "GNOME"; aside: "Wayland"; detail: root.desktop == 0 ? "Modern and simple, one thing at a time" : ""; selected: root.desktop == 0; clicked => { root.pick-desktop(0); } }
+                    Option { title: "KDE Plasma"; aside: "Wayland"; detail: root.desktop == 1 ? "Familiar taskbar, everything adjustable" : ""; selected: root.desktop == 1; clicked => { root.pick-desktop(1); } }
+                    Option { title: "Xfce"; aside: "X11"; detail: root.desktop == 2 ? "Light and classic, fine on old machines" : ""; selected: root.desktop == 2; clicked => { root.pick-desktop(2); } }
+                    Option { title: "Sway"; aside: "Wayland"; detail: root.desktop == 3 ? "Tiling windows, driven by the keyboard" : ""; selected: root.desktop == 3; clicked => { root.pick-desktop(3); } }
+                    Option { title: "labwc"; aside: "Wayland"; detail: root.desktop == 4 ? "Minimal floating windows, menu on right-click" : ""; selected: root.desktop == 4; clicked => { root.pick-desktop(4); } }
+                    Option { title: "No desktop"; detail: root.desktop == 5 ? "Text console only" : ""; selected: root.desktop == 5; clicked => { root.pick-desktop(5); } }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 18px;
+                    horizontal-stretch: 1;
+                    Rectangle { height: 8px; }
+                    Screen {
+                        kind: root.desktop;
+                        height: self.width * 0.62;
+                    }
+                    Text { text: root.desktop-space; color: root.desktop-space-ok ? Theme.dim : Theme.signal; font-size: 14px; wrap: word-wrap; }
+                    if root.desktop != 5: Switch {
+                        title: "Steam";
+                        detail: "With the 32-bit libraries games need, from Void's nonfree repository";
+                        checked: root.steam;
+                        toggled(v) => { root.set-steam(v); }
+                    }
+                }
+            }
+        }
+
+        Page {
+            index: 5;
+            current: root.page;
+            VerticalLayout {
+                x: root.left;
+                width: root.column;
+                spacing: 22px;
+                alignment: start;
+                Heading { title: "Your account"; subtitle: "You log in with it, and it can run administrator commands with sudo."; }
+                HorizontalLayout {
+                    spacing: 20px;
+                    Field { label: "Username"; placeholder: "lain"; text <=> root.username; }
+                    Field { label: "Computer name"; placeholder: "wired"; text <=> root.hostname; }
+                }
+                VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 20px;
+                        Field { label: "Password"; password: true; text <=> root.password; edited(t) => { root.password-edited(t); } }
+                        Field { label: "Same password again"; password: true; text <=> root.password2; }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for b in 5: Rectangle {
+                            height: 4px;
+                            background: b < root.strength ? (root.strength <= 2 ? Theme.signal : root.strength == 3 ? Theme.sodium : Theme.ok) : Theme.ink.transparentize(0.3);
+                            animate background { duration: 200ms; }
+                        }
+                    }
+                    Text {
+                        text: root.password2 != "" && root.password != root.password2 ? "The two passwords are different." : root.strength == 0 ? "" : root.strength <= 2 ? "Weak: longer beats complicated." : root.strength == 3 ? "Fair." : root.strength == 4 ? "Good." : "Strong.";
+                        color: root.password2 != "" && root.password != root.password2 ? Theme.sodium : Theme.dim;
+                        font-size: 14px;
+                    }
+                }
+                Switch {
+                    title: "Use this password for root too";
+                    detail: "Root is the administrator account. Change its password later with sudo passwd root.";
+                    checked <=> root.root-same;
+                }
+                if !root.root-same: HorizontalLayout {
+                    spacing: 20px;
+                    Field { label: "Root password"; password: true; text <=> root.root-pw; }
+                    Field { label: "Again"; password: true; text <=> root.root-pw2; }
+                }
+            }
+        }
+
+        Page {
+            index: 6;
+            current: root.page;
+            VerticalLayout {
+                x: root.left;
+                width: root.column;
+                spacing: 16px;
+                alignment: start;
+                Heading { title: "Security and storage"; subtitle: "Both are optional."; }
+                Rectangle { height: 8px; }
+                Switch {
+                    title: "Encrypt the system";
+                    detail: "A stolen computer's files can't be read. A passphrase is asked at every boot, and if it's lost the data is gone.";
+                    checked <=> root.encrypt;
+                }
+                if root.encrypt: HorizontalLayout {
+                    padding-left: 18px;
+                    spacing: 20px;
+                    Field { label: "Passphrase, 8 characters or more"; password: true; text <=> root.luks; }
+                    Field { label: "Again"; password: true; text <=> root.luks2; }
+                }
+                Switch {
+                    title: "Snapshots";
+                    detail: "Btrfs saves the system before every update, and wired-snapshot rollback undoes a bad one.";
+                    checked <=> root.btrfs;
+                }
+            }
+        }
+
+        Page {
+            index: 7;
+            current: root.page;
+            VerticalLayout {
+                x: root.left;
+                width: min(860px, root.width - 2 * root.left);
+                spacing: 22px;
+                alignment: start;
+                Heading { title: "Ready to install"; subtitle: "Check everything. You can still go back."; }
+                VerticalLayout {
+                    spacing: 0;
+                    for r in root.summary: Rectangle {
+                        height: max(40px, rv.preferred-height + 18px);
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line.transparentize(0.5); }
+                        HorizontalLayout {
+                            spacing: 24px;
+                            Text { text: r.label; color: Theme.dim; width: 150px; vertical-alignment: center; }
+                            rv := Text { text: r.value; color: Theme.paper; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                SegmentBar { segments: root.segments; reveal: root.bar-reveal; }
+                if root.review-note != "": HorizontalLayout {
+                    spacing: 14px;
+                    Rectangle { width: 3px; background: root.review-danger ? Theme.signal : Theme.ok; }
+                    Text { text: root.review-note; color: root.review-danger ? Theme.signal : Theme.ok; wrap: word-wrap; font-size: 15px; horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        Page {
+            index: 8;
+            current: root.page;
+            VerticalLayout {
+                x: root.left;
+                width: min(860px, root.width - 2 * root.left);
+                spacing: 16px;
+                alignment: start;
+                Text {
+                    text: root.failed ? "The installation stopped" : root.step-text;
+                    color: root.failed ? Theme.signal : Theme.paper;
+                    font-size: 38px;
+                    font-weight: 300;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.failed ? root.fail-text : root.sub-text;
+                    color: Theme.dim;
+                    font-size: 17px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: round(root.progress * 100) + "% done, " + root.elapsed + " so far";
+                    color: Theme.faint;
+                    font-size: 15px;
+                }
+                if !root.failed && !root.show-log: Rectangle {
+                    height: 96px;
+                    HorizontalLayout {
+                        y: 36px;
+                        height: 60px;
+                        spacing: 14px;
+                        Rectangle { width: 3px; background: Theme.sodium; }
+                        Text { text: root.tip; color: Theme.dim; font-size: 16px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    if root.failed: Btn { label: "Back to the settings"; primary: true; clicked => { root.retry(); } }
+                    if root.failed: Btn { label: "Open a terminal"; clicked => { root.terminal(); } }
+                    if !root.failed: Btn { label: root.show-log ? "Hide the log" : "Show the log"; quiet: true; clicked => { root.show-log = !root.show-log; } }
+                }
+                if root.show-log || root.failed: Rectangle {
+                    height: 230px;
+                    border-radius: 4px;
+                    background: Theme.ink.transparentize(0.2);
+                    ListView {
+                        content-y: min(0px, self.height - root.log.length * 18px - 10px);
+                        for l in root.log: Text {
+                            text: l;
+                            color: Theme.dim;
+                            font-size: 13px;
+                            font-family: "DejaVu Sans Mono";
+                            height: 18px;
+                            x: 12px;
+                        }
+                    }
+                }
+            }
+        }
+
+        Page {
+            index: 9;
+            current: root.page;
+            VerticalLayout {
+                x: root.left;
+                width: min(860px, root.width - 2 * root.left);
+                alignment: center;
+                spacing: 0;
+                Text {
+                    text: "Installed";
+                    color: Theme.paper;
+                    font-size: min(110px, root.width * 0.08);
+                    font-weight: 300;
+                    letter-spacing: -2px;
+                }
+                Rectangle { height: 8px; }
+                Text {
+                    text: "That took " + root.took + ". Take out the installation media and restart into your new system.";
+                    color: Theme.dim;
+                    font-size: 20px;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 40px; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 14px;
+                    Btn { label: "Restart now"; primary: true; min-w: 200px; clicked => { root.reboot(); } }
+                    Btn { label: "Stay in the live system"; quiet: true; clicked => { root.terminal(); } }
+                }
+            }
+        }
+    }
+
+    if root.page >= 1 && root.page <= 7: Rectangle {
+        x: root.left;
+        y: root.height - root.foot;
+        width: root.width - 2 * root.left;
+        height: root.foot;
+        HorizontalLayout {
+            spacing: 12px;
+            padding-bottom: 36px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.error;
+                    color: Theme.signal;
+                    font-size: 15px;
+                    wrap: word-wrap;
+                    opacity: root.error == "" ? 0 : 1;
+                    animate opacity { duration: 160ms; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { label: "Back"; quiet: true; min-w: 96px; clicked => { root.back(); } }
+                    if root.page < 7: Btn { label: "Continue"; primary: true; min-w: 150px; clicked => { root.next(); } }
+                    if root.page == 7: Btn {
+                        label: root.busy ? "Checking the connection" : "Install";
+                        primary: !root.review-danger;
+                        danger: root.review-danger;
+                        enabled: !root.busy;
+                        min-w: 150px;
+                        clicked => { root.next(); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.confirm-open: Rectangle {
+        background: #0a0714c8;
+        TouchArea { }
+        Rectangle {
+            width: min(560px, root.width - 64px);
+            height: dlg.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: Theme.raised;
+            clip: true;
+            Rectangle {
+                x: 0;
+                width: 4px;
+                background: root.confirm-danger ? Theme.signal : Theme.sodium;
+            }
+            dlg := VerticalLayout {
+                padding: 32px;
+                padding-left: 36px;
+                spacing: 14px;
+                Text { text: root.confirm-title; color: Theme.paper; font-size: 24px; font-weight: 500; wrap: word-wrap; }
+                Text { text: root.confirm-text; color: Theme.dim; font-size: 16px; wrap: word-wrap; }
+                Rectangle { height: 12px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Btn { label: "Cancel"; quiet: true; clicked => { root.confirm-open = false; } }
+                    Btn { label: root.confirm-button; danger: root.confirm-danger; primary: !root.confirm-danger; clicked => { root.confirm-open = false; root.confirmed(); } }
+                }
+            }
+        }
+    }
+}

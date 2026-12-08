@@ -48,6 +48,7 @@ pub fn main(path: &str) -> i32 {
     if let Err(e) = install::check_mirror(&cfg.mirror) {
         eprintln!("wired-install: {e}");
         eprintln!("wired-install: the installer downloads packages: connect a cable or use `wifi`, or pick another mirror");
+        println!("WIRED-INSTALL: FAIL (no network: {e})");
         return 2;
     }
 

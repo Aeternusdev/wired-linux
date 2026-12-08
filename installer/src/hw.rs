@@ -2,6 +2,15 @@
 
 use std::fs;
 
+pub fn console_font() -> &'static str {
+    let size = fs::read_to_string("/sys/class/graphics/fb0/virtual_size").unwrap_or_default();
+    let mut it = size.trim().split(',').filter_map(|n| n.parse::<u64>().ok());
+    match (it.next(), it.next()) {
+        (Some(x), Some(y)) if (x / 8) * (y / 16) / 1000 > 20 => "ter-v32n",
+        _ => "ter-v16n",
+    }
+}
+
 /// PCI devices from `vendor` whose class starts with `class` (hex, e.g. "0x03" = display).
 fn pci(vendor: &str, class: &str) -> Vec<String> {
     let mut out = Vec::new();
