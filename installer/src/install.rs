@@ -510,6 +510,7 @@ pub const STEPS: &[&str] = &[
 pub enum Msg {
     Step(usize),
     Log(String),
+    Progress(f64, String),
     Done(Result<(), String>),
 }
 
@@ -591,6 +592,18 @@ impl Installer<'_> {
 
     /// `secret`: the input is sensitive, so neither it nor the command's stdout goes to the log.
     fn run_full(&self, cmd: &str, args: &[&str], input: Option<&str>, env: &[(&str, &str)], secret: bool) -> R<String> {
+        self.run_inner(cmd, args, input, env, secret, false)
+    }
+
+    fn run_inner(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        input: Option<&str>,
+        env: &[(&str, &str)],
+        secret: bool,
+        track: bool,
+    ) -> R<String> {
         let shown = format!("$ {} {}", cmd, args.join(" "));
         self.log(if secret { format!("{shown}  < (hidden)") } else { shown });
         let mut child = Command::new(cmd)
@@ -606,9 +619,9 @@ impl Installer<'_> {
         }
         let stderr = child.stderr.take().unwrap();
         let tx = self.tx.clone();
-        let err_thread = thread::spawn(move || stream_lines(stderr, &tx, true));
+        let err_thread = thread::spawn(move || stream_lines(stderr, &tx, true, false));
         // output of commands fed a secret (mkpasswd) stays out of the log
-        let stdout_text = stream_lines(child.stdout.take().unwrap(), self.tx, !secret);
+        let stdout_text = stream_lines(child.stdout.take().unwrap(), self.tx, !secret, track);
         let _ = err_thread.join();
         let status = child.wait().map_err(|e| format!("{cmd}: {e}"))?;
         if status.success() {
@@ -1239,12 +1252,13 @@ impl Installer<'_> {
             args.extend(["-R", r]);
         }
         args.extend(pkgs.iter().map(String::as_str));
-        self.run_full(
+        self.run_inner(
             "xbps-install",
             &args,
             answer,
             &[("XBPS_ARCH", "x86_64"), ("SSL_CA_CERT_FILE", CA_BUNDLE)],
             false,
+            true,
         )
         .map(|_| ())
     }
@@ -1766,8 +1780,9 @@ impl Installer<'_> {
 }
 
 /// Reads a pipe and sends every line (split on \n and \r) to the log; returns all of it.
-fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool) -> String {
+fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool, track: bool) -> String {
     let mut all = String::new();
+    let mut progress = XbpsProgress::default();
     let mut reader = BufReader::new(pipe);
     let mut buf = Vec::new();
     loop {
@@ -1782,6 +1797,9 @@ fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool) -> String {
                     continue;
                 }
                 for part in chunk.split(['\r', '\n']) {
+                    if track && progress.feed(part) {
+                        let _ = tx.send(Msg::Progress(progress.ratio(), progress.label()));
+                    }
                     if !part.trim().is_empty() {
                         let _ = tx.send(Msg::Log(format!("  {}", part.trim_end())));
                     }
@@ -1790,6 +1808,112 @@ fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool) -> String {
         }
     }
     all
+}
+
+#[derive(Default)]
+struct XbpsProgress {
+    total: usize,
+    downloads: usize,
+    downloaded: usize,
+    unpacked: usize,
+    configured: usize,
+}
+
+impl XbpsProgress {
+    fn feed(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        if let Some((n, rest)) = line.split_once(' ')
+            && let Ok(n) = n.parse::<usize>()
+        {
+            let rest = rest.trim_start_matches("packages ").trim_start_matches("package ");
+            match rest {
+                "will be downloaded:" => self.downloads += n,
+                "will be installed:" | "will be updated:" | "will be reinstalled:" | "will be downgraded:" => self.total += n,
+                _ => return false,
+            }
+            return true;
+        }
+        if self.total == 0 {
+            return false;
+        }
+        if line.contains(".xbps: ") && line.contains("[avg rate:") {
+            self.downloaded += 1;
+        } else if line.ends_with(": unpacking ...") {
+            self.unpacked += 1;
+        } else if line.ends_with("installed successfully.") || line.ends_with("updated successfully.") {
+            self.configured += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn ratio(&self) -> f64 {
+        let part = |done: usize, of: usize| if of == 0 { 1.0 } else { (done as f64 / of as f64).min(1.0) };
+        0.6 * part(self.downloaded, self.downloads) + 0.25 * part(self.unpacked, self.total) + 0.15 * part(self.configured, self.total)
+    }
+
+    fn label(&self) -> String {
+        if self.downloads > 0 && self.downloaded < self.downloads {
+            format!("downloading {}/{} packages", self.downloaded, self.downloads)
+        } else if self.unpacked < self.total {
+            format!("unpacking {}/{} packages", self.unpacked, self.total)
+        } else {
+            format!("configuring {}/{} packages", self.configured, self.total)
+        }
+    }
+}
+
+pub fn check_mirror(mirror: &str) -> Result<(), String> {
+    let mirror = mirror.trim_end_matches('/');
+    let host = mirror.split("://").nth(1).unwrap_or(mirror).split('/').next().unwrap_or(mirror).to_string();
+    let root = "/tmp/wired-netcheck";
+    let _ = fs::create_dir_all(root);
+    let mut child = Command::new("xbps-query")
+        .args(["-i", "-M", "-R", "--repository", mirror, "-r", root, "-p", "pkgver", "base-system"])
+        .envs([("XBPS_ARCH", "x86_64"), ("SSL_CA_CERT_FILE", CA_BUNDLE)])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run xbps-query: {e}"))?;
+    let mut stderr = child.stderr.take().unwrap();
+    let reader = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    let mut waited = Duration::ZERO;
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break Some(st);
+        }
+        if waited >= Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(200));
+        waited += Duration::from_millis(200);
+    };
+    let err = reader.join().unwrap_or_default();
+    let detail = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+    match status {
+        None => Err(format!("{host} didn't answer in 30 seconds")),
+        Some(st) if st.success() => Ok(()),
+        Some(st) if st.code() == Some(2) => Err(format!("{host} answered, but it has no base-system: is it a Void Linux (glibc) repository?")),
+        Some(_) if detail.is_empty() => Err(format!("can't reach {host}")),
+        Some(_) => Err(format!("can't reach {host}: {}", detail.trim_start_matches("ERROR: "))),
+    }
+}
+
+pub fn has_default_route() -> bool {
+    fs::read_to_string("/proc/net/route")
+        .map(|t| t.lines().skip(1).any(|l| l.split_whitespace().nth(1) == Some("00000000")))
+        .unwrap_or(false)
+        || fs::read_to_string("/proc/net/ipv6_route")
+            .map(|t| t.lines().any(|l| l.starts_with("00000000000000000000000000000000 00") && !l.trim_end().ends_with(" lo")))
+            .unwrap_or(false)
 }
 
 /// Btrfs mount options of a subvolume (the swap file's gets no compression).
@@ -1898,5 +2022,30 @@ mod tests {
         c.desktop = Desktop::None;
         assert!(c.problems().iter().any(|p| p.contains("Steam")));
         assert_eq!(btrfs_opts("@home"), "subvol=@home,compress=zstd:1,noatime");
+    }
+
+    #[test]
+    fn xbps_progress() {
+        let out = "[*] Updating repository `https://repo-fastly.voidlinux.org/current/x86_64-repodata' ...\n2 packages will be downloaded:\n\n  xbps-triggers-0.131_1 \n  base-files-0.146_1 \n2 packages will be installed:\n\n  xbps-triggers-0.131_1 \n  base-files-0.146_1 \n\nSize to download:               73KB\n\n[*] Downloading packages\nxbps-triggers-0.131_1.x86_64.xbps.sig2: [512B 100%] 17MB/s ETA: 00m00s\nxbps-triggers-0.131_1.x86_64.xbps.sig2: 512B [avg rate: 17MB/s]\nxbps-triggers-0.131_1.x86_64.xbps: [11KB 37%] 5102KB/s ETA: 00m00s\nxbps-triggers-0.131_1.x86_64.xbps: 11KB [avg rate: 13MB/s]\n";
+        let mut p = XbpsProgress::default();
+        for l in out.lines() {
+            p.feed(l);
+        }
+        assert_eq!((p.total, p.downloads, p.downloaded), (2, 2, 1));
+        assert!((p.ratio() - 0.3).abs() < 1e-9);
+        assert_eq!(p.label(), "downloading 1/2 packages");
+        for l in [
+            "base-files-0.146_1.x86_64.xbps: 61KB [avg rate: -- stalled --]",
+            "xbps-triggers-0.131_1: unpacking ...",
+            "base-files-0.146_1: unpacking ...",
+            "xbps-triggers-0.131_1: configuring ...",
+            "xbps-triggers-0.131_1: installed successfully.",
+        ] {
+            p.feed(l);
+        }
+        assert_eq!(p.label(), "configuring 1/2 packages");
+        p.feed("base-files-0.146_1: installed successfully.");
+        assert!((p.ratio() - 1.0).abs() < 1e-9);
+        assert!(!p.feed("2 downloaded, 2 installed, 0 updated, 2 configured, 0 removed, 0 on hold."));
     }
 }

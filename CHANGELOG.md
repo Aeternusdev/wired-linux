@@ -3,6 +3,20 @@
 Release notes for every Wired Linux version, newest first. `./build.sh release` publishes the
 section of the version being released next to its ISO, so write it before releasing.
 
+## Unreleased
+
+- `wired-install` checks that the mirror can be reached before touching the disk (the
+  unattended mode too): without a network it used to erase the disk and then fail.
+- After a failed install, `b` goes back to the settings, with every choice kept.
+- The progress bar moves while xbps downloads and unpacks (packages done out of the total),
+  and the failing step is the one marked `[!!]`.
+- The install log can be scrolled (Up/Down, PgUp/PgDn, Home/End).
+- Choosing a keyboard layout suggests the matching locale and timezone (`br-abnt2`:
+  `pt_BR.UTF-8`, `America/Sao_Paulo`), unless they were picked by hand.
+- The settings screen shows whether the network is up.
+- `wifi` in a terminal lists the networks with numbers and connects to the one you pick.
+- Bigger console font (Terminus 16x32) on high-resolution screens (`linux-wired 7.3.8_1`).
+
 ## 0.9.1
 
 - **Wi-Fi in the live system**: the drivers, the firmware they ask for (Intel, Qualcomm/Atheros,

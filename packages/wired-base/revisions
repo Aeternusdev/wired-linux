@@ -1,3 +1,3 @@
 # wired-base revision per Wired version (default 1). Bump it to publish a wired-base fix
 # without a new Wired version; a new version starts at 1. BASE_REV=n ./build.sh overrides it.
-0.9.1=2
+0.9.1=3

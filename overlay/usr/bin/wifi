@@ -1,7 +1,7 @@
 #!/bin/sh
 # wifi — Wi-Fi without NetworkManager (Wired Linux): the live system, Sway, labwc, console.
 #
-#   wifi                            the networks in range
+#   wifi                            the networks in range (in a terminal: pick one by number)
 #   wifi connect NAME [PASSWORD]    connect (asks for the password); the network is saved
 #   wifi forget NAME                remove a saved network
 #   wifi status                     the connection and its address
@@ -84,10 +84,23 @@ scan() {
 show() {
     list=$(scan)
     [ -n "$list" ] || { echo "no networks found on $IFACE (try again in a few seconds)"; return; }
-    printf '%-8s %-14s %s\n' SIGNAL SECURITY NAME
-    printf '%s\n' "$list" | awk -F'\t' '{ printf "%-8s %-14s %s\n", $1 " dBm", $2, $3 }'
+    printf '%3s  %-8s %-14s %s\n' '#' SIGNAL SECURITY NAME
+    printf '%s\n' "$list" | awk -F'\t' '{ printf "%3d  %-8s %-14s %s\n", NR, $1 " dBm", $2, $3 }'
     echo
-    echo "connect with:  wifi connect \"NAME\""
+    if [ -t 0 ] && [ -t 1 ]; then
+        printf 'Connect to (number, or Enter to skip): '
+        read -r n || n=
+        case "$n" in
+            '') echo "connect later with:  wifi connect \"NAME\"" ;;
+            *[!0-9]*) die "not a number: $n" ;;
+            *)
+                name=$(printf '%s\n' "$list" | awk -F'\t' -v n="$n" 'NR == n { print $3 }')
+                [ -n "$name" ] || die "no network number $n"
+                connect "$name" ;;
+        esac
+    else
+        echo "connect with:  wifi connect \"NAME\""
+    fi
 }
 
 saved_id() { # the saved network named $1

@@ -184,8 +184,8 @@ enum Popup {
 
 enum Phase {
     Menu,
-    Installing { step: usize, log: Vec<String>, rx: Receiver<Msg> },
-    Finished { ok: bool, error: Option<String>, log: Vec<String> },
+    Installing { step: usize, sub: Option<(f64, String)>, log: Vec<String>, scroll: usize, rx: Receiver<Msg> },
+    Finished { ok: bool, error: Option<String>, log: Vec<String>, scroll: usize, step: usize },
 }
 
 struct App {
@@ -196,6 +196,10 @@ struct App {
     popup: Option<Popup>,
     phase: Phase,
     quit: Option<Exit>,
+    netcheck: Option<Receiver<Result<(), String>>>,
+    online: (bool, std::time::Instant),
+    locale_touched: bool,
+    tz_touched: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -243,6 +247,10 @@ fn main() -> io::Result<()> {
         popup: None,
         phase: Phase::Menu,
         quit: None,
+        netcheck: None,
+        online: (install::has_default_route(), std::time::Instant::now()),
+        locale_touched: false,
+        tz_touched: false,
     };
     // preselect the only disk if there's exactly one
     if let [d] = system::disks().as_slice() {
@@ -283,6 +291,10 @@ fn unsafe_getuid() -> u32 {
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     while app.quit.is_none() {
         pump_install(app);
+        pump_netcheck(app);
+        if app.online.1.elapsed() >= Duration::from_secs(2) {
+            app.online = (install::has_default_route(), std::time::Instant::now());
+        }
         terminal.draw(|f| draw(f, app))?;
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(k) = event::read()? {
@@ -297,21 +309,95 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
 
 fn pump_install(app: &mut App) {
     let mut finished = None;
-    if let Phase::Installing { step, log, rx } = &mut app.phase {
+    if let Phase::Installing { step, sub, log, scroll, rx } = &mut app.phase {
         while let Ok(m) = rx.try_recv() {
             match m {
-                Msg::Step(i) => *step = i,
-                Msg::Log(l) => log.push(l),
+                Msg::Step(i) => {
+                    *step = i;
+                    *sub = None;
+                }
+                Msg::Progress(r, label) => *sub = Some((r, label)),
+                Msg::Log(l) => {
+                    log.push(l);
+                    if *scroll > 0 {
+                        *scroll += 1;
+                    }
+                }
                 Msg::Done(r) => {
-                    finished = Some((r, std::mem::take(log)));
+                    finished = Some((r, std::mem::take(log), *step));
                     break;
                 }
             }
         }
     }
-    if let Some((r, log)) = finished {
-        app.phase = Phase::Finished { ok: r.is_ok(), error: r.err(), log };
+    if let Some((r, log, step)) = finished {
+        app.phase = Phase::Finished { ok: r.is_ok(), error: r.err(), log, scroll: 0, step };
     }
+}
+
+fn pump_netcheck(app: &mut App) {
+    let Some(rx) = &app.netcheck else { return };
+    let Ok(r) = rx.try_recv() else { return };
+    app.netcheck = None;
+    app.popup = Some(match r {
+        Ok(()) => confirm_popup(app),
+        Err(e) => Popup::Message {
+            title: "No connection".into(),
+            lines: vec![
+                e,
+                String::new(),
+                "The installer downloads the system from the internet, and nothing".into(),
+                "on the disk has been touched yet.".into(),
+                String::new(),
+                "  - plug in a network cable and wait a few seconds, or".into(),
+                "  - quit (q), connect with: wifi, then run wired-install again, or".into(),
+                "  - pick another Mirror".into(),
+            ],
+        },
+    });
+}
+
+fn start_netcheck(app: &mut App) {
+    let (tx, rx) = mpsc::channel();
+    let mirror = app.cfg.mirror.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(install::check_mirror(&mirror));
+    });
+    app.netcheck = Some(rx);
+    app.popup = Some(Popup::Message {
+        title: "Checking the network".into(),
+        lines: vec![
+            format!("Reaching {}...", value_of(&app.cfg, Item::Mirror).0),
+            String::new(),
+            "Esc cancels.".into(),
+        ],
+    });
+}
+
+fn scroll_log(scroll: &mut usize, len: usize, k: KeyCode) -> bool {
+    let max = len.saturating_sub(1);
+    *scroll = match k {
+        KeyCode::Up | KeyCode::Char('k') => (*scroll + 1).min(max),
+        KeyCode::Down | KeyCode::Char('j') => scroll.saturating_sub(1),
+        KeyCode::PageUp => (*scroll + 10).min(max),
+        KeyCode::PageDown => scroll.saturating_sub(10),
+        KeyCode::Home => max,
+        KeyCode::End => 0,
+        _ => return false,
+    };
+    true
+}
+
+fn back_to_menu(app: &mut App) {
+    let disk = app.cfg.disk.clone();
+    let mode = app.cfg.mode;
+    set_disk(app, disk);
+    if mode.shared() && app.layout.gpt {
+        app.cfg.mode = mode;
+        autopick(app);
+    }
+    app.phase = Phase::Menu;
+    app.popup = None;
 }
 
 // ------------------------------------------------------------------- keys ---
@@ -323,13 +409,21 @@ fn on_key(app: &mut App, k: KeyEvent) {
         }
         return;
     }
-    match &app.phase {
-        Phase::Installing { .. } => {}
-        Phase::Finished { ok, .. } => match k.code {
-            KeyCode::Char('r') | KeyCode::Char('R') if *ok => app.quit = Some(Exit::Reboot),
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc | KeyCode::Enter => app.quit = Some(Exit::Shell),
-            _ => {}
-        },
+    match &mut app.phase {
+        Phase::Installing { log, scroll, .. } => {
+            scroll_log(scroll, log.len(), k.code);
+        }
+        Phase::Finished { ok, log, scroll, .. } => {
+            if scroll_log(scroll, log.len(), k.code) {
+                return;
+            }
+            match k.code {
+                KeyCode::Char('r') | KeyCode::Char('R') if *ok => app.quit = Some(Exit::Reboot),
+                KeyCode::Char('b') | KeyCode::Char('B') if !*ok => back_to_menu(app),
+                KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc | KeyCode::Enter => app.quit = Some(Exit::Shell),
+                _ => {}
+            }
+        }
         Phase::Menu => {
             if app.popup.is_some() {
                 on_popup_key(app, k);
@@ -506,34 +600,8 @@ fn open_item(app: &mut App, item: Item) {
                 lines.extend(problems.into_iter().map(|p| format!("  - {p}")));
                 Popup::Message { title: "Not ready".into(), lines }
             } else {
-                let d = cfg.disk.as_ref().unwrap();
-                let prompt = match cfg.mode {
-                    Mode::Erase => {
-                        let n = app.layout.parts.len();
-                        let what = if n > 0 {
-                            let list: Vec<String> = app
-                                .layout
-                                .parts
-                                .iter()
-                                .map(|p| if p.label.is_empty() { p.fs.clone() } else { format!("{} '{}'", p.fs, p.label) })
-                                .collect();
-                            format!(" Its {n} partition(s) ({}) will be destroyed.", list.join(", "))
-                        } else {
-                            String::new()
-                        };
-                        format!("ALL DATA on {} ({}, {}) will be lost.{what} Type 'yes':", d.path, d.model, human(d.size))
-                    }
-                    Mode::FreeSpace => format!(
-                        "A new partition will be created in free space on {}. Other partitions are kept. The firmware gets a 'Wired Linux' boot entry. Type 'yes':",
-                        d.path
-                    ),
-                    Mode::Existing => {
-                        let p = cfg.root_part.as_ref().unwrap();
-                        let warn = if p.looks_like_os_root() { " IT LOOKS LIKE ANOTHER SYSTEM'S ROOT!" } else { "" };
-                        format!("{} ({}, {}) will be FORMATTED.{warn} Other partitions are kept. Type 'yes':", p.path, p.fs, human(p.size()))
-                    }
-                };
-                input("Last check", &prompt, "", false, Target::ConfirmErase)
+                start_netcheck(app);
+                return;
             }
         }
         Item::Abort => {
@@ -541,6 +609,54 @@ fn open_item(app: &mut App, item: Item) {
             return;
         }
     });
+}
+
+fn regional_defaults(keymap: &str) -> Option<(&'static str, &'static str)> {
+    let lang = keymap.split(['-', '_']).next().unwrap_or(keymap);
+    Some(match lang {
+        "br" => ("pt_BR.UTF-8", "America/Sao_Paulo"),
+        "pt" => ("pt_PT.UTF-8", "Europe/Lisbon"),
+        "de" => ("de_DE.UTF-8", "Europe/Berlin"),
+        "fr" => ("fr_FR.UTF-8", "Europe/Paris"),
+        "es" => ("es_ES.UTF-8", "Europe/Madrid"),
+        "it" => ("it_IT.UTF-8", "Europe/Rome"),
+        "uk" | "gb" => ("en_GB.UTF-8", "Europe/London"),
+        "jp" => ("ja_JP.UTF-8", "Asia/Tokyo"),
+        "us" => ("en_US.UTF-8", "UTC"),
+        _ => return None,
+    })
+}
+
+fn confirm_popup(app: &App) -> Popup {
+    let cfg = &app.cfg;
+    let d = cfg.disk.as_ref().unwrap();
+    let prompt = match cfg.mode {
+        Mode::Erase => {
+            let n = app.layout.parts.len();
+            let what = if n > 0 {
+                let list: Vec<String> = app
+                    .layout
+                    .parts
+                    .iter()
+                    .map(|p| if p.label.is_empty() { p.fs.clone() } else { format!("{} '{}'", p.fs, p.label) })
+                    .collect();
+                format!(" Its {n} partition(s) ({}) will be destroyed.", list.join(", "))
+            } else {
+                String::new()
+            };
+            format!("ALL DATA on {} ({}, {}) will be lost.{what} Type 'yes':", d.path, d.model, human(d.size))
+        }
+        Mode::FreeSpace => format!(
+            "A new partition will be created in free space on {}. Other partitions are kept. The firmware gets a 'Wired Linux' boot entry. Type 'yes':",
+            d.path
+        ),
+        Mode::Existing => {
+            let p = cfg.root_part.as_ref().unwrap();
+            let warn = if p.looks_like_os_root() { " IT LOOKS LIKE ANOTHER SYSTEM'S ROOT!" } else { "" };
+            format!("{} ({}, {}) will be FORMATTED.{warn} Other partitions are kept. Type 'yes':", p.path, p.fs, human(p.size()))
+        }
+    };
+    input("Last check", &prompt, "", false, Target::ConfirmErase)
 }
 
 /// Select a disk: rescan its partitions and reset the per-disk choices.
@@ -591,6 +707,7 @@ fn on_popup_key(app: &mut App, k: KeyEvent) {
         Popup::Message { .. } => {
             if matches!(k.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ') | KeyCode::Char('q')) {
                 app.popup = None;
+                app.netcheck = None;
             }
         }
         Popup::Select { items, state, filter, target, .. } => {
@@ -655,6 +772,14 @@ fn apply_select(app: &mut App, target: Target, idx: usize, value: String) {
     match target {
         Target::Keymap => {
             system::apply_keymap(&value);
+            if let Some((locale, tz)) = regional_defaults(&value) {
+                if !app.locale_touched {
+                    app.cfg.locale = locale.into();
+                }
+                if !app.tz_touched {
+                    app.cfg.timezone = tz.into();
+                }
+            }
             app.cfg.keymap = value;
         }
         Target::Disk(disks) => set_disk(app, disks.get(idx).cloned()),
@@ -703,8 +828,12 @@ fn apply_select(app: &mut App, target: Target, idx: usize, value: String) {
             }
         }
         Target::Desktop => app.cfg.desktop = Desktop::ALL[idx],
-        Target::Locale => app.cfg.locale = value,
+        Target::Locale => {
+            app.locale_touched = true;
+            app.cfg.locale = value;
+        }
         Target::TzRegion => {
+            app.tz_touched = true;
             if value == "UTC" {
                 app.cfg.timezone = value;
             } else {
@@ -718,7 +847,10 @@ fn apply_select(app: &mut App, target: Target, idx: usize, value: String) {
                 ));
             }
         }
-        Target::TzCity(region) => app.cfg.timezone = format!("{region}/{value}"),
+        Target::TzCity(region) => {
+            app.tz_touched = true;
+            app.cfg.timezone = format!("{region}/{value}");
+        }
         Target::UserMenu => {
             if idx == 0 {
                 app.popup = Some(input("New user", "Username:", "", false, Target::UserName));
@@ -841,7 +973,7 @@ fn apply_input(app: &mut App, target: Target, v: String) -> Result<Option<Popup>
             }
             let (tx, rx) = mpsc::channel();
             install::spawn(cfg.clone(), tx);
-            app.phase = Phase::Installing { step: 0, log: Vec::new(), rx };
+            app.phase = Phase::Installing { step: 0, sub: None, log: Vec::new(), scroll: 0, rx };
         }
         _ => {}
     }
@@ -880,14 +1012,21 @@ fn draw(f: &mut Frame, app: &mut App) {
                 draw_popup(f, area, p);
             }
         }
-        Phase::Installing { step, log, .. } => {
-            draw_progress(f, body, *step, log, None);
-            f.render_widget(Line::styled(" Installing... don't turn off the computer", Style::new().fg(DIM)), footer);
+        Phase::Installing { step, sub, log, scroll, .. } => {
+            draw_progress(f, body, *step, sub.as_ref(), log, *scroll, None);
+            f.render_widget(
+                Line::styled(" Installing... don't turn off the computer   Up/Down/PgUp/PgDn scroll the log", Style::new().fg(DIM)),
+                footer,
+            );
         }
-        Phase::Finished { ok, error, log } => {
-            let step = if *ok { STEPS.len() } else { 0 };
-            draw_progress(f, body, step, log, Some((*ok, error.clone())));
-            let keys = if *ok { " r reboot   q exit to shell" } else { " q exit to shell" };
+        Phase::Finished { ok, error, log, scroll, step } => {
+            let step = if *ok { STEPS.len() } else { *step };
+            draw_progress(f, body, step, None, log, *scroll, Some((*ok, error.clone())));
+            let keys = if *ok {
+                " r reboot   q exit to shell   Up/Down scroll the log"
+            } else {
+                " b back to the settings   q exit to shell   Up/Down/PgUp/PgDn scroll the log"
+            };
             f.render_widget(Line::styled(keys, Style::new().fg(DIM)), footer);
         }
     }
@@ -1021,6 +1160,14 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
             lines.push(Line::styled(desktop, Style::new().fg(DIM)));
             let fw = if system::is_uefi() { "UEFI" } else { "BIOS" };
             lines.push(Line::styled(format!("This PC booted in {fw} mode"), Style::new().fg(DIM)));
+            if app.online.0 {
+                lines.push(Line::styled("Network: connected", Style::new().fg(DIM)));
+            } else {
+                lines.push(Line::styled(
+                    "Network: not connected (plug in a cable, or quit and run: wifi)",
+                    Style::new().fg(Color::Yellow),
+                ));
+            }
             let wifi = std::fs::read_to_string("/etc/wpa_supplicant/wpa_supplicant.conf")
                 .map(|t| install::parse_wpa_networks(&t))
                 .unwrap_or_default();
@@ -1161,7 +1308,15 @@ fn draw_popup(f: &mut Frame, area: Rect, p: &mut Popup) {
     }
 }
 
-fn draw_progress(f: &mut Frame, area: Rect, step: usize, log: &[String], done: Option<(bool, Option<String>)>) {
+fn draw_progress(
+    f: &mut Frame,
+    area: Rect,
+    step: usize,
+    sub: Option<&(f64, String)>,
+    log: &[String],
+    scroll: usize,
+    done: Option<(bool, Option<String>)>,
+) {
     let [top, gauge_area, log_area] = Layout::vertical([
         Constraint::Length(STEPS.len() as u16 + 2),
         Constraint::Length(1),
@@ -1169,12 +1324,13 @@ fn draw_progress(f: &mut Frame, area: Rect, step: usize, log: &[String], done: O
     ])
     .areas(area);
 
+    let ok = done.as_ref().is_some_and(|d| d.0);
     let failed = matches!(done, Some((false, _)));
     let lines: Vec<Line> = STEPS
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let (mark, style) = if done.as_ref().is_some_and(|d| d.0) || i < step {
+            let (mark, style) = if ok || i < step {
                 ("[ok]", Style::new().fg(Color::Green))
             } else if i == step && failed {
                 ("[!!]", Style::new().fg(Color::Red).bold())
@@ -1183,7 +1339,14 @@ fn draw_progress(f: &mut Frame, area: Rect, step: usize, log: &[String], done: O
             } else {
                 ("[  ]", Style::new().fg(DIM))
             };
-            Line::from(vec![Span::styled(format!(" {mark} "), style), Span::raw(*s)])
+            let mut spans = vec![Span::styled(format!(" {mark} "), style), Span::raw(*s)];
+            if i == step
+                && done.is_none()
+                && let Some((_, label)) = sub
+            {
+                spans.push(Span::styled(format!("  {label}"), Style::new().fg(DIM)));
+            }
+            Line::from(spans)
         })
         .collect();
     let title = match &done {
@@ -1198,14 +1361,15 @@ fn draw_progress(f: &mut Frame, area: Rect, step: usize, log: &[String], done: O
     };
     f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title).border_style(Style::new().fg(border))), top);
 
-    let ratio = if done.as_ref().is_some_and(|d| d.0) { 1.0 } else { step as f64 / STEPS.len() as f64 };
-    f.render_widget(Gauge::default().ratio(ratio).gauge_style(Style::new().fg(border)).label(""), gauge_area);
+    let within = if done.is_none() { sub.map(|s| s.0).unwrap_or(0.0) } else { 0.0 };
+    let ratio = if ok { 1.0 } else { ((step as f64 + within) / STEPS.len() as f64).min(1.0) };
+    let label = format!("{:.0}%", ratio * 100.0);
+    f.render_widget(Gauge::default().ratio(ratio).gauge_style(Style::new().fg(border)).label(label), gauge_area);
 
-    let h = log_area.height.saturating_sub(2) as usize;
-    let mut tail: Vec<Line> = log.iter().skip(log.len().saturating_sub(h)).map(|l| Line::raw(l.as_str())).collect();
-    match done {
-        Some((true, _)) => {
-            tail = vec![
+    let mut head: Vec<Line> = Vec::new();
+    match &done {
+        Some((true, _)) if scroll == 0 => {
+            head = vec![
                 Line::styled("Wired Linux was installed successfully.", Style::new().fg(Color::Green).bold()),
                 Line::raw(""),
                 Line::raw("Remove the installation media, then press r to reboot."),
@@ -1213,15 +1377,25 @@ fn draw_progress(f: &mut Frame, area: Rect, step: usize, log: &[String], done: O
             ];
         }
         Some((false, Some(e))) => {
-            let keep = h.saturating_sub(2);
-            tail = log.iter().skip(log.len().saturating_sub(keep)).map(|l| Line::raw(l.as_str())).collect();
-            tail.push(Line::raw(""));
-            tail.push(Line::styled(format!("Error: {e}"), Style::new().fg(Color::Red).bold()));
+            head = vec![
+                Line::styled(format!("Error: {e}"), Style::new().fg(Color::Red).bold()),
+                Line::styled(format!("Full log: {}", install::LOG_FILE), Style::new().fg(DIM)),
+                Line::raw(""),
+            ];
         }
         _ => {}
     }
-    f.render_widget(
-        Paragraph::new(tail).block(Block::bordered().title(" Log ").border_style(Style::new().fg(DIM))),
-        log_area,
-    );
+    let h = (log_area.height.saturating_sub(2) as usize).saturating_sub(head.len());
+    let end = log.len().saturating_sub(scroll);
+    let begin = end.saturating_sub(h);
+    let mut text = head;
+    if !matches!(&done, Some((true, _))) || scroll > 0 {
+        text.extend(log[begin..end].iter().map(|l| Line::raw(l.as_str())));
+    }
+    let title = if scroll > 0 {
+        format!(" Log (lines {}-{} of {}, End to follow) ", begin + 1, end, log.len())
+    } else {
+        " Log ".to_string()
+    };
+    f.render_widget(Paragraph::new(text).block(Block::bordered().title(title).border_style(Style::new().fg(DIM))), log_area);
 }

@@ -1,7 +1,9 @@
   This is the Wired Linux live system. It runs from RAM.
-  To install it to a disk, run:  wired-install
 
-  No cable? Connect to Wi-Fi first:  wifi  (then: wifi connect "NAME")
+  To install it:
+    1. Connect to the internet: a cable just works; for Wi-Fi run  wifi
+    2. Run  wired-install
+
   By hand, like Arch or Gentoo: see wired-strap --help (and the guide in the README)
 
   Try: fetch, top, ip addr, ping 1.1.1.1, lsblk, cfdisk, vi, logread, poweroff
