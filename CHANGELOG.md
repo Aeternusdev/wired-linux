@@ -5,6 +5,8 @@ section of the version being released next to its ISO, so write it before releas
 
 ## Unreleased
 
+## 0.9.2
+
 - **Graphical installer** (`wired-install-gui`): the ISO boots straight into a full-screen
   installer with mouse, animations and a Wi-Fi list, in the style of the Windows and macOS
   setups. Same steps as the text one: language and keyboard, network, disk with a picture of
