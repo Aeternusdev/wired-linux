@@ -42,8 +42,6 @@ Without these, Wired can't be called stable.
       `wired-boot`, util-linux's disk tools, `docs/manual-install.md` *(0.9.1)*
 - [x] `wired-base` revisions (`packages/wired-base/revisions`): fixes without a new Wired version *(0.9.1)*
 - [x] elogind only as a runit service, greetd waits for it (found by the automated tests) *(0.9.0)*
-- [ ] Snapshots in Limine's boot menu (boot a snapshot without the live ISO)
-- [ ] Hibernation (resume from a swap file or partition)
 - [x] Unattended mode: `wired-install --config install.conf` *(0.9.0)*
 
 ## 0.9 — automated testing
@@ -55,12 +53,45 @@ Without these, Wired can't be called stable.
 - [x] Run it in GitHub Actions: every push (quick cases), everything on Sundays (`.github/workflows/test.yml`)
 - [ ] Real hardware list: nyx (AMD), at least one laptop and one Intel or NVIDIA machine
       (waiting for hardware; also covers Wi-Fi and the laptop items above)
+- [ ] Hardware reports from users: an issue template asking for `fetch`, `lspci` and `dmesg`
+- [ ] The full matrix green again: the Sunday run of 2026-12-06 failed in "Install tests"
+
+## 0.9.2 — graphical installer
+
+- [x] `wired-install-gui`: Slint on DRM/KMS, the ISO boots into it, text installer as fallback *(0.9.2)*
+- [x] Guided mode in `wired-install`, network check before touching the disk, retry after a failure *(0.9.2)*
+- [x] KDE Plasma's SDDM on its Wayland greeter *(0.9.2)*
+- [x] `test/run.sh nonet`: no network, no writes to the disk *(0.9.2)*
+- [ ] Partition race: `mkdosfs` sometimes can't open the ESP right after partitioning (seen in
+      QEMU, a retry works); udev in the live system rereads the table, so wait for it
+      (`udevadm settle`) before formatting
+- [ ] Dead keys (´ + a) in the graphical installer's text fields
+
+## 0.10 — recovery without the ISO
+
+The last piece of "recovering from a bad update": a broken userspace has to be fixable from the
+boot menu, the way a broken kernel already is.
+
+- [ ] Snapshots in Limine's boot menu (boot a snapshot without the live ISO)
 
 ## 1.0 — release
 
-Polish only, nothing big and new.
+No new features: what's left is the page, the look and the promises.
 
 - [x] ISO with checksum and signature, published on R2 with a changelog (`./build.sh release`)
-- [ ] Wired page (e.g. `lainiwakura.cc/wired`): install guide, `w`, known issues
+- [ ] Wired page at `lainiwakura.cc/wired` (already the `HOME_URL` in `/etc/os-release`):
+      install guide, `w`, known issues
 - [ ] Visual identity: Limine theme, wallpaper, default desktop theme
-- [ ] Support policy, e.g. "1.x gets fixes until 2.0"
+- [ ] Support policy: how 1.x systems keep getting `wired-base` and `linux-wired` updates, and
+      until when
+
+### Ready for 1.0 when
+
+- the full test matrix has been green for four Sundays in a row;
+- no known bug in either installer;
+- Wired has been installed and used on at least one laptop and one non-AMD machine;
+- a bad update can be undone from the boot menu (kernel or snapshot), without the ISO.
+
+## After 1.0
+
+- [ ] Hibernation (resume from a swap file or partition; not with zram, the default)
