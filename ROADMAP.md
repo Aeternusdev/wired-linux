@@ -62,9 +62,10 @@ Without these, Wired can't be called stable.
 - [x] Guided mode in `wired-install`, network check before touching the disk, retry after a failure *(0.9.2)*
 - [x] KDE Plasma's SDDM on its Wayland greeter *(0.9.2)*
 - [x] `test/run.sh nonet`: no network, no writes to the disk *(0.9.2)*
-- [ ] Partition race: `mkdosfs` sometimes can't open the ESP right after partitioning (seen in
-      QEMU, a retry works); udev in the live system rereads the table, so wait for it
-      (`udevadm settle`) before formatting
+- [x] Partition race: `mkdosfs` sometimes couldn't open the ESP right after partitioning; the
+      installer now waits for udev and retries once (root cause not pinned down: the log says
+      what was in `/dev` if it happens again)
+- [x] The installer's own USB stick is never offered as a target
 - [ ] Dead keys (´ + a) in the graphical installer's text fields
 
 ## 0.10 — recovery without the ISO

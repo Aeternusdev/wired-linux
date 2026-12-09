@@ -5,6 +5,12 @@ section of the version being released next to its ISO, so write it before releas
 
 ## Unreleased
 
+- The installer waits for udev to finish with the new partitions before formatting them, and
+  retries once if one disappears: the first install could stop with `mkdosfs: can't open
+  '/dev/vda2'`.
+- The USB stick the installer runs from (a Wired ISO or a Ventoy stick) is no longer offered as
+  a disk to install to; the unattended mode refuses it too.
+
 ## 0.9.2
 
 - **Graphical installer** (`wired-install-gui`): the ISO boots straight into a full-screen

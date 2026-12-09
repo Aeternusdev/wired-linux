@@ -708,14 +708,14 @@ impl Installer<'_> {
 
         self.step(2);
         if cfg.mode == Mode::Erase {
-            self.sh("mkdosfs", &["-n", "WIRED_ESP", &parts.esp])?;
+            self.format(&parts.esp, "mkdosfs", &["-n", "WIRED_ESP", &parts.esp])?;
         } else {
             self.log(format!("  keeping the EFI partition {} as it is (not formatted)", parts.esp));
         }
         let esp_uuid = vfat_serial(&parts.esp)?;
         let swap_uuid = match &parts.swap {
             Some(swap) => {
-                self.sh("mkswap", &["-L", "wired-swap", swap])?;
+                self.format(swap, "mkswap", &["-L", "wired-swap", swap])?;
                 Some(swap_uuid(swap)?)
             }
             None => None,
@@ -730,8 +730,8 @@ impl Installer<'_> {
         };
         let root_uuid = uuid::Uuid::new_v4().to_string();
         match cfg.fs {
-            Fs::Ext4 => self.sh("/usr/sbin/mke2fs", &["-q", "-F", "-t", "ext4", "-L", "wired", "-U", &root_uuid, &root_dev])?,
-            Fs::Btrfs => self.sh("mkfs.btrfs", &["-q", "-f", "-L", "wired", "-U", &root_uuid, &root_dev])?,
+            Fs::Ext4 => self.format(&root_dev, "/usr/sbin/mke2fs", &["-q", "-F", "-t", "ext4", "-L", "wired", "-U", &root_uuid, &root_dev])?,
+            Fs::Btrfs => self.format(&root_dev, "mkfs.btrfs", &["-q", "-f", "-L", "wired", "-U", &root_uuid, &root_dev])?,
         }
 
         self.step(3);
@@ -856,6 +856,7 @@ impl Installer<'_> {
         g.remove_partition_by_guid(guid).ok_or("it isn't in the partition table any more")?;
         g.write().map_err(|e| format!("writing GPT: {e}"))?;
         let _ = Command::new("blockdev").args(["--rereadpt", &disk.path]).stderr(Stdio::null()).status();
+        udev_settle();
         Ok(())
     }
 
@@ -1049,13 +1050,46 @@ impl Installer<'_> {
             root: disk.part(root_id),
             root_partuuid,
         };
-        for _ in 0..50 {
-            if Path::new(&parts.root).exists() && Path::new(&parts.esp).exists() {
-                return Ok(parts);
+        let mut nodes = vec![parts.esp.as_str(), parts.root.as_str()];
+        nodes.extend(parts.swap.as_deref());
+        self.wait_nodes(&nodes)?;
+        Ok(parts)
+    }
+
+    fn wait_nodes(&self, nodes: &[&str]) -> R {
+        udev_settle();
+        let mut stable = 0;
+        for _ in 0..150 {
+            if nodes.iter().all(|n| Path::new(n).exists()) {
+                stable += 1;
+                if stable >= 5 {
+                    udev_settle();
+                    if nodes.iter().all(|n| Path::new(n).exists()) {
+                        return Ok(());
+                    }
+                    stable = 0;
+                }
+            } else {
+                stable = 0;
             }
             thread::sleep(Duration::from_millis(100));
         }
-        Err(format!("{} never showed up after partitioning", parts.root))
+        Err(format!("{} never showed up after partitioning", nodes.join(", ")))
+    }
+
+    fn format(&self, dev: &str, cmd: &str, args: &[&str]) -> R {
+        match self.sh(cmd, args) {
+            Err(_) if !Path::new(dev).exists() => {
+                let parent = Path::new(dev).file_name().map(|n| n.to_string_lossy().trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('p').to_string()).unwrap_or_default();
+                let seen: Vec<String> = fs::read_dir("/dev")
+                    .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !parent.is_empty() && n.starts_with(&parent)).collect())
+                    .unwrap_or_default();
+                self.log(format!("  {dev} disappeared (in /dev: {}), waiting for it and trying again", seen.join(" ")));
+                self.wait_nodes(&[dev])?;
+                self.sh(cmd, args)
+            }
+            r => r,
+        }
     }
 
     /// Shared modes: resolve the root and ESP partitions, re-checking the disk first.
@@ -1122,13 +1156,8 @@ impl Installer<'_> {
         *self.created.borrow_mut() = Some((disk.clone(), guid.clone()));
         self.sh("blockdev", &["--rereadpt", &disk.path])?;
         let path = disk.part(id);
-        for _ in 0..50 {
-            if Path::new(&path).exists() {
-                return Ok((path, guid));
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        Err(format!("{path} never showed up after partitioning"))
+        self.wait_nodes(&[&path])?;
+        Ok((path, guid))
     }
 
     /// Shared ESP: everything of Wired's lives in EFI/wired; the firmware gets a boot entry.
@@ -2029,6 +2058,14 @@ fn free_bytes(path: &str) -> u64 {
         return 0;
     }
     st.f_bavail as u64 * st.f_frsize as u64
+}
+
+fn udev_settle() {
+    let _ = Command::new("udevadm")
+        .args(["settle", "--timeout=30"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// FAT32 volume serial (offset 0x43) as shown by blkid: "ABCD-1234"

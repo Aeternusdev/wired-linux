@@ -110,7 +110,10 @@ fn config(kv: BTreeMap<String, String>) -> Result<Config, String> {
         system::disks()
             .into_iter()
             .find(|d| d.path == disk)
-            .ok_or(format!("disk {disk} not found (see: lsblk)"))?,
+            .ok_or_else(|| match disk.strip_prefix("/dev/") {
+                Some(n) if system::is_live_medium(n) => format!("disk {disk} is the installer's own USB stick"),
+                _ => format!("disk {disk} not found (see: lsblk)"),
+            })?,
     );
     match get("mode").unwrap_or("erase") {
         "erase" => cfg.mode = Mode::Erase,

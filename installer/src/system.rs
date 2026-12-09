@@ -48,6 +48,9 @@ pub fn disks() -> Vec<Disk> {
         if ["loop", "ram", "sr", "zram", "fd", "dm-", "md"].iter().any(|p| name.starts_with(p)) {
             continue;
         }
+        if is_live_medium(&name) {
+            continue;
+        }
         let base = e.path();
         let sectors: u64 = read_trim(base.join("size")).and_then(|s| s.parse().ok()).unwrap_or(0);
         if sectors == 0 {
@@ -76,6 +79,29 @@ pub fn disks() -> Vec<Disk> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+pub fn is_live_medium(name: &str) -> bool {
+    let mut b = [0u8; 51];
+    let iso = fs::File::open(format!("/dev/{name}"))
+        .and_then(|mut f| {
+            use std::io::{Read, Seek, SeekFrom};
+            f.seek(SeekFrom::Start(32769))?;
+            f.read_exact(&mut b)
+        })
+        .is_ok();
+    if iso && &b[..5] == b"CD001" && b[39..].starts_with(b"WIRED_LINUX") {
+        return true;
+    }
+    let Ok(rd) = fs::read_dir(format!("/sys/block/{name}")) else { return false };
+    rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|p| p.starts_with(name)).any(|p| {
+        Command::new("blkid")
+            .args(["-o", "value", "-s", "LABEL", &format!("/dev/{p}")])
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "Ventoy" | "VTOYEFI"))
+            .unwrap_or(false)
+    })
 }
 
 pub fn is_uefi() -> bool {
