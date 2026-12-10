@@ -7,6 +7,7 @@
 /installer/target-gui/
 /navi/
 *.img
+design.md
 
 # private keys never go in git; the repo public key does
 *.pem
