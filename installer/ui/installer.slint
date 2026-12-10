@@ -1097,7 +1097,7 @@ export component Installer inherits Window {
                 x: root.left;
                 width: min(860px, root.width - root.left - Theme.margin);
                 spacing: 16px;
-                alignment: start;
+                alignment: stretch;
                 Text {
                     text: root.failed ? "The installation stopped" : root.step-text;
                     color: Theme.paper;
@@ -1159,22 +1159,48 @@ export component Installer inherits Window {
                     if !root.failed: Btn { label: root.show-log ? "Hide the log" : "Show the log"; quiet: true; clicked => { root.show-log = !root.show-log; } }
                 }
                 if root.show-log || root.failed: Rectangle {
-                    height: 230px;
+                    min-height: 120px;
+                    vertical-stretch: 1;
                     border-width: 1px;
                     border-color: Theme.line;
                     background: Tokens.ink;
-                    ListView {
-                        content-y: min(0px, self.height - root.log.length * 18px - 10px);
-                        for l in root.log: Text {
-                            text: l;
-                            color: Theme.dim;
-                            font-size: 13px;
-                            font-family: Theme.mono;
-                            height: 18px;
-                            x: 12px;
+                    log-view := ScrollView {
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        property <bool> follow: true;
+                        property <length> bottom: min(0px, self.visible-height - self.content-height);
+                        horizontal-scrollbar-policy: always-off;
+                        changed content-height => {
+                            if self.follow {
+                                self.content-y = self.bottom;
+                            }
+                        }
+                        changed visible-height => {
+                            if self.follow {
+                                self.content-y = self.bottom;
+                            }
+                        }
+                        scrolled => {
+                            self.follow = self.content-y <= self.bottom + 4px;
+                        }
+                        VerticalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            padding-right: 16px;
+                            spacing: 2px;
+                            for l in root.log: Text {
+                                text: l;
+                                color: Theme.dim;
+                                font-size: 13px;
+                                font-family: Theme.mono;
+                                wrap: word-wrap;
+                            }
                         }
                     }
                 }
+                if !root.show-log && !root.failed: Rectangle { vertical-stretch: 1; }
             }
         }
 

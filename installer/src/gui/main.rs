@@ -778,7 +778,7 @@ fn tick(ui: &Installer, st: &mut State) {
                 }
                 Msg::Log(l) => {
                     st.log.push(ss(l));
-                    if st.log.row_count() > 800 {
+                    if st.log.row_count() > 300 {
                         st.log.remove(0);
                     }
                 }
@@ -1345,6 +1345,7 @@ mod shots {
             for i in 0..30 {
                 s.log.push(ss(format!("  kde-plasma-6.5.{i}_1: unpacking ...")));
             }
+            s.log.push(ss("  [*] Verifying package integrity: linux-firmware-amd-20261110_1, mesa-dri-26.0.2_1, qt6-webengine-6.10.1_1, kf6-kio-6.20.0_1, plasma-workspace-6.5.4_1"));
         }
         tick(&ui, &mut st.borrow_mut());
         if want("installing") {
