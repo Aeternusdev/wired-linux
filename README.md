@@ -634,4 +634,8 @@ section in `CHANGELOG.md`. `RELEASE_REMOTE`, `RELEASE_URL` and `PRIVKEY` overrid
 ## License
 
 Wired Linux's own code is under the [MIT license](LICENSE). The packages it builds and installs
-keep their own licenses: Linux is GPL-2.0, and Void's packages keep theirs.
+keep their own licenses: Linux is GPL-2.0, and Void's packages keep theirs. `installer/vendor/`
+is Slint's code under Slint's license, not MIT. Third-party software, fonts and their licenses
+are listed in [CREDITS.md](CREDITS.md).
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
