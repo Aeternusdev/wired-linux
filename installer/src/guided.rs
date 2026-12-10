@@ -9,12 +9,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Widget, Wrap};
 
+use crate::theme;
 use super::{ACCENT, ACCENT2, App, DIM, Exit, Item, Ui, autopick, open_item, set_disk};
 use crate::install::{self, Desktop, Fs, Mode, User};
 use crate::system::{self, Disk, human};
 
-const SLIDE_MS: f64 = 260.0;
-const BAR_MS: f64 = 700.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -131,7 +130,6 @@ enum Net {
 
 pub struct Guided {
     pub page: usize,
-    from: usize,
     since: Instant,
     focus: [usize; PAGES.len()],
     fields: [String; 9],
@@ -140,7 +138,6 @@ pub struct Guided {
     error: Option<String>,
     net: Net,
     was_online: bool,
-    bar_since: Instant,
     disks: Vec<Disk>,
     born: Instant,
 }
@@ -150,7 +147,6 @@ impl Guided {
         let now = Instant::now();
         Guided {
             page: 0,
-            from: 0,
             since: now,
             focus: [0; PAGES.len()],
             fields: Default::default(),
@@ -159,7 +155,6 @@ impl Guided {
             error: None,
             net: Net::Idle,
             was_online: false,
-            bar_since: now,
             disks: Vec::new(),
             born: now,
         }
@@ -174,18 +169,13 @@ impl Guided {
     }
 }
 
-fn ease(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
-}
-
 fn secs(since: Instant) -> f64 {
     since.elapsed().as_secs_f64()
 }
 
 pub fn spinner(t: f64) -> &'static str {
-    const FRAMES: [&str; 4] = ["■  ", " ■ ", "  ■", " ■ "];
-    FRAMES[(t * 8.0) as usize % FRAMES.len()]
+    const FRAMES: [&str; 4] = ["·  ", "·· ", "···", "   "];
+    FRAMES[(t * 4.0) as usize % FRAMES.len()]
 }
 
 
@@ -220,16 +210,12 @@ fn go(app: &mut App, to: usize) {
     if to == g.page || to >= PAGES.len() {
         return;
     }
-    g.from = g.page;
     g.page = to;
     g.since = Instant::now();
     g.error = None;
     match PAGES[to] {
         Page::Network if !matches!(app.guided.net, Net::Ok | Net::Checking(..)) => start_check(app),
-        Page::Disk => {
-            app.guided.disks = system::disks();
-            app.guided.bar_since = Instant::now();
-        }
+        Page::Disk => app.guided.disks = system::disks(),
         Page::Account => {
             if app.guided.field(F::Host).is_empty() {
                 *app.guided.field_mut(F::Host) = app.cfg.hostname.clone();
@@ -240,7 +226,6 @@ fn go(app: &mut App, to: usize) {
                 *app.guided.field_mut(F::User) = u.name.clone();
             }
         }
-        Page::Review => app.guided.bar_since = Instant::now(),
         _ => {}
     }
 }
@@ -369,7 +354,7 @@ fn rows(app: &App, page: Page) -> Vec<Row> {
                 });
             }
             if g.disks.is_empty() {
-                v.push(Row::Note(Line::styled("No disk was found.", Style::new().fg(Color::Yellow))));
+                v.push(Row::Note(Line::styled("No disk was found.", Style::new().fg(theme::WARN))));
             }
             if cfg.disk.is_some() {
                 v.push(Row::Gap);
@@ -584,14 +569,12 @@ fn activate(app: &mut App, act: Act) {
             let d = app.guided.disks.get(i).cloned();
             if d.as_ref().map(|d| &d.path) != app.cfg.disk.as_ref().map(|d| &d.path) {
                 set_disk(app, d);
-                app.guided.bar_since = Instant::now();
             }
         }
         Act::Mode(m) => {
             if app.cfg.mode != m {
                 app.cfg.mode = m;
                 autopick(app);
-                app.guided.bar_since = Instant::now();
             }
         }
         Act::Desktop(d) => app.cfg.desktop = d,
@@ -618,89 +601,51 @@ pub fn footer(app: &App) -> &'static str {
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let g = &app.guided;
-    let [steps, body, err] =
-        Layout::vertical([Constraint::Length(2), Constraint::Min(5), Constraint::Length(1)]).areas(area);
-    draw_steps(f.buffer_mut(), steps, app);
-
-    let t = secs(g.since) * 1000.0 / SLIDE_MS;
-    if t < 1.0 && g.from != g.page {
-        let mut old = Buffer::empty(body);
-        let mut new = Buffer::empty(body);
-        draw_page(&mut old, body, app, PAGES[g.from], false);
-        draw_page(&mut new, body, app, PAGES[g.page], true);
-        let dir: f64 = if g.page > g.from { 1.0 } else { -1.0 };
-        let w = body.width as f64;
-        let off_new = ((1.0 - ease(t)) * w * dir).round() as i32;
-        let off_old = off_new - (w * dir) as i32;
-        let out = f.buffer_mut();
-        for y in body.y..body.y + body.height {
-            for x in body.x..body.x + body.width {
-                let rel = (x - body.x) as i32;
-                let (src, sx) = if dir > 0.0 {
-                    if rel >= off_new { (&new, rel - off_new) } else { (&old, rel - off_old) }
-                } else if rel < off_new + body.width as i32 {
-                    (&new, rel - off_new)
-                } else {
-                    (&old, rel - off_old)
-                };
-                if sx < 0 || sx >= body.width as i32 {
-                    continue;
-                }
-                if let (Some(c), Some(o)) = (src.cell((body.x + sx as u16, y)), out.cell_mut((x, y))) {
-                    *o = c.clone();
-                }
-            }
-        }
+    let [main, err] = Layout::vertical([Constraint::Min(5), Constraint::Length(1)]).areas(area);
+    if g.page == 0 {
+        draw_page(f.buffer_mut(), main, app, PAGES[g.page], true);
     } else {
+        let [steps, _, body] =
+            Layout::horizontal([Constraint::Length(16), Constraint::Length(2), Constraint::Min(20)]).areas(main);
+        draw_steps(f.buffer_mut(), steps, app);
         draw_page(f.buffer_mut(), body, app, PAGES[g.page], true);
     }
-
     if let Some(e) = &g.error {
-        Line::from(vec![Span::styled("  ! ", Style::new().fg(Color::Red).bold()), Span::styled(e.clone(), Style::new().fg(Color::Red))])
-            .render(err, f.buffer_mut());
+        Line::from(vec![
+            Span::styled("  × ", Style::new().fg(theme::ACCENT_TEXT).bold()),
+            Span::styled(e.clone(), Style::new().fg(theme::ACCENT_TEXT)),
+        ])
+        .render(err, f.buffer_mut());
     }
 }
 
 fn draw_steps(buf: &mut Buffer, area: Rect, app: &App) {
     let g = &app.guided;
-    if g.page == 0 {
-        return;
-    }
-    let mut spans = vec![Span::raw(" ")];
-    let full: usize = PAGES[1..].iter().map(|p| p.title().len() + 5).sum();
-    let compact = full > area.width as usize;
+    let mut lines = vec![Line::raw("")];
     for (i, p) in PAGES.iter().enumerate().skip(1) {
-        let (mark, style) = if i < g.page {
-            ("√", Style::new().fg(Color::Green))
+        let name = format!("{:02} {}", i, p.title().to_uppercase());
+        let line = if i < g.page {
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled(format!("{name:<12}"), Style::new().fg(DIM)),
+                Span::styled("√", Style::new().fg(theme::OK)),
+            ])
         } else if i == g.page {
-            ("►", Style::new().fg(Color::Black).bg(ACCENT).bold())
+            Line::from(vec![
+                Span::styled("┃ ", Style::new().fg(ACCENT)),
+                Span::styled(name, Style::new().fg(theme::PAPER).bold()),
+            ])
         } else {
-            ("·", Style::new().fg(DIM))
+            Line::from(vec![Span::raw("  "), Span::styled(name, Style::new().fg(theme::MUTED_LIGHT))])
         };
-        if compact && i != g.page {
-            spans.push(Span::styled(format!(" {mark} "), style));
-        } else {
-            spans.push(Span::styled(format!(" {mark} {} ", p.title()), style));
-        }
-        if i < PAGES.len() - 1 {
-            let done = i < g.page;
-            spans.push(Span::styled("─", Style::new().fg(if done { Color::Green } else { DIM })));
+        lines.push(line);
+    }
+    Paragraph::new(lines).render(area, buf);
+    for y in area.y..area.y + area.height {
+        if let Some(c) = buf.cell_mut((area.x + area.width - 1, y)) {
+            c.set_char('│').set_style(Style::new().fg(theme::LINE));
         }
     }
-    Line::from(spans).render(Rect { height: 1, ..area }, buf);
-    let total = (PAGES.len() - 2) as f64;
-    let target = (g.page - 1) as f64 / total;
-    let prev = (g.from.max(1) - 1) as f64 / total;
-    let t = ease(secs(g.since) * 1000.0 / (SLIDE_MS * 2.0));
-    let ratio = prev + (target - prev) * t;
-    let w = area.width.saturating_sub(2) as usize;
-    let filled = (ratio * w as f64).round() as usize;
-    let bar = Line::from(vec![
-        Span::raw(" "),
-        Span::styled("▀".repeat(filled), Style::new().fg(ACCENT)),
-        Span::styled("▀".repeat(w - filled.min(w)), Style::new().fg(Color::DarkGray)),
-    ]);
-    bar.render(Rect { y: area.y + 1, height: 1, ..area }, buf);
 }
 
 fn container(area: Rect, max: u16) -> Rect {
@@ -718,7 +663,7 @@ fn draw_page(buf: &mut Buffer, area: Rect, app: &App, page: Page, live: bool) {
         Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Min(3)]).areas(area);
     let head = Rect { x: head.x + 2, width: head.width.saturating_sub(4), ..head };
     Paragraph::new(vec![
-        Line::styled(page.heading(), Style::new().fg(Color::White).add_modifier(Modifier::BOLD)),
+        Line::styled(page.heading(), Style::new().fg(theme::PAPER).add_modifier(Modifier::BOLD)),
         Line::styled(page.subheading(), Style::new().fg(DIM)),
     ])
     .render(head, buf);
@@ -727,7 +672,7 @@ fn draw_page(buf: &mut Buffer, area: Rect, app: &App, page: Page, live: bool) {
     let left = Rect { x: left.x + 1, width: left.width.saturating_sub(1), ..left };
     let rows = rows(app, page);
     draw_rows(buf, left, app, &rows, page, live);
-    let info = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(DIM));
+    let info = Block::bordered().border_type(BorderType::Plain).border_style(Style::new().fg(theme::LINE));
     let inner = info.inner(right);
     info.render(right, buf);
     let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
@@ -756,21 +701,21 @@ fn draw_rows(buf: &mut Buffer, area: Rect, app: &App, rows: &[Row], page: Page, 
         if Some(i) == focus {
             focus_line = lines.len();
         }
-        let mark = if focused { Span::styled("► ", Style::new().fg(ACCENT).bold()) } else { Span::raw("  ") };
-        let hl = |s: Style| if focused { s.fg(Color::White).add_modifier(Modifier::BOLD) } else { s };
+        let mark = if focused { Span::styled("┃ ", Style::new().fg(ACCENT).bold()) } else { Span::raw("  ") };
+        let hl = |s: Style| if focused { s.fg(theme::PAPER).add_modifier(Modifier::BOLD) } else { s };
         match r {
             Row::Gap => lines.push(Line::raw("")),
             Row::Note(l) => lines.push(l.clone()),
             Row::Button { text, primary, .. } => {
                 let style = match (focused, primary) {
-                    (true, _) => Style::new().fg(Color::Black).bg(ACCENT).bold(),
-                    (false, true) => Style::new().fg(ACCENT).bold(),
-                    (false, false) => Style::new().fg(Color::Gray),
+                    (true, _) => Style::new().fg(theme::INK).bg(theme::PAPER).bold(),
+                    (false, true) => Style::new().fg(theme::PAPER).bold(),
+                    (false, false) => Style::new().fg(theme::MUTED),
                 };
                 lines.push(Line::from(vec![mark, Span::styled(format!(" {text} "), style)]));
             }
             Row::Radio { text, detail, on, enabled, .. } => {
-                let dot = if *on { "(•)" } else { "( )" };
+                let dot = if *on { "(●)" } else { "( )" };
                 let base = if !enabled {
                     Style::new().fg(DIM)
                 } else if *on {
@@ -803,14 +748,14 @@ fn draw_rows(buf: &mut Buffer, area: Rect, app: &App, rows: &[Row], page: Page, 
                 };
                 let cursor = if focused && ((t * 2.0) as u64).is_multiple_of(2) { "█" } else { " " };
                 let pad = width.saturating_sub(shown.chars().count() + 1);
-                let field_style = if focused { Style::new().fg(Color::White) } else { Style::new().fg(ACCENT2) };
+                let field_style = if focused { Style::new().fg(theme::PAPER) } else { Style::new().fg(ACCENT2) };
                 lines.push(Line::from(vec![
                     mark,
                     Span::styled(format!("{label:<18}"), hl(Style::new())),
                     Span::styled("▐", Style::new().fg(DIM)),
                     Span::styled(shown, field_style),
                     Span::styled(cursor, Style::new().fg(ACCENT)),
-                    Span::styled("_".repeat(pad), Style::new().fg(Color::DarkGray)),
+                    Span::styled("_".repeat(pad), Style::new().fg(theme::LINE)),
                     Span::styled("▌", Style::new().fg(DIM)),
                 ]));
             }
@@ -835,49 +780,32 @@ fn push_with_detail(lines: &mut Vec<Line<'static>>, width: u16, focused: bool, m
 }
 
 
-const LOGO: [&str; 6] = ["██╗    ██╗", "██║    ██║", "██║ █╗ ██║", "██║███╗██║", "╚███╔███╔╝", " ╚══╝╚══╝ "];
+const LOGO: [&str; 6] = [
+    r"\\\                    ///",
+    r" \\\        /\        /// ",
+    r"  \\\      //\\      ///  ",
+    r"   \\\    ///\\\    ///   ",
+    r"    \\\  ///  \\\  ///    ",
+    r"     \\\///    \\\///     ",
+];
 
 fn draw_welcome(buf: &mut Buffer, area: Rect, app: &App, live: bool) {
-    let g = &app.guided;
-    let t = secs(g.born);
     let version = std::fs::read_to_string("/etc/os-release")
         .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string())))
-        .unwrap_or_else(|| "Wired Linux".into());
-    let top = area.y + area.height.saturating_sub(20) / 2;
-    let logo_w = 10u16;
-    let x0 = area.x + area.width.saturating_sub(logo_w) / 2;
-    let sweep = (t % 3.0) / 1.6 * 16.0 - 3.0;
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION_ID=").map(|v| v.trim_matches('"').to_string())))
+        .unwrap_or_default();
+    let top = area.y + area.height.saturating_sub(18) / 2;
+    let x0 = area.x + area.width.saturating_sub(26) / 2;
     for (row, line) in LOGO.iter().enumerate() {
-        let shown = ease((t - row as f64 * 0.07) / 0.35);
-        if shown <= 0.0 {
-            continue;
-        }
         let y = top + row as u16;
         if y >= area.y + area.height {
             break;
         }
-        let chars: Vec<char> = line.chars().collect();
-        let visible = (chars.len() as f64 * shown).ceil() as usize;
-        for (col, ch) in chars.iter().enumerate().take(visible) {
-            let d = col as f64 + row as f64 * 0.5 - sweep;
-            let color = if d.abs() < 1.0 {
-                Color::White
-            } else if d.abs() < 2.5 {
-                Color::LightMagenta
-            } else {
-                ACCENT
-            };
-            if let Some(c) = buf.cell_mut((x0 + col as u16, y)) {
-                c.set_char(*ch).set_style(Style::new().fg(color));
-            }
-        }
+        buf.set_string(x0, y, line, Style::new().fg(theme::PAPER));
     }
     let text_y = top + LOGO.len() as u16 + 1;
-    let fade = ease((t - 0.3) / 0.5);
-    let title_style = if fade < 0.5 { Style::new().fg(DIM) } else { Style::new().fg(Color::White).bold() };
-    let mut lines = vec![
-        Line::styled(version, title_style).centered(),
+    let lines = vec![
+        Line::styled(format!("WIRED LINUX {version}"), Style::new().fg(theme::PAPER).bold()).centered(),
         Line::styled("A small Linux on a Void base, with its own kernel.", Style::new().fg(DIM)).centered(),
         Line::raw(""),
         Line::styled("This will install Wired Linux on this computer.", Style::new()).centered(),
@@ -885,9 +813,6 @@ fn draw_welcome(buf: &mut Buffer, area: Rect, app: &App, live: bool) {
             .centered(),
         Line::raw(""),
     ];
-    if fade <= 0.0 {
-        lines.clear();
-    }
     let text_h = lines.len() as u16;
     if text_y < area.y + area.height {
         Paragraph::new(lines).render(
@@ -897,7 +822,7 @@ fn draw_welcome(buf: &mut Buffer, area: Rect, app: &App, live: bool) {
     }
     let rows = rows(app, Page::Welcome);
     let by = text_y + text_h;
-    if by < area.y + area.height && fade > 0.0 {
+    if by < area.y + area.height {
         let w = 46.min(area.width);
         let r = Rect { x: area.x + (area.width - w) / 2, y: by, width: w, height: (area.y + area.height - by).min(4) };
         draw_rows(buf, r, app, &rows, Page::Welcome, live);
@@ -910,7 +835,7 @@ fn para(buf: &mut Buffer, area: Rect, lines: Vec<Line<'static>>) {
 }
 
 fn kv(k: &str, v: String) -> Line<'static> {
-    Line::from(vec![Span::styled(format!("{k:<12}"), Style::new().fg(DIM)), Span::styled(v, Style::new().fg(ACCENT2))])
+    Line::from(vec![Span::styled(format!("{:<12}", k.to_uppercase()), Style::new().fg(DIM)), Span::styled(v, Style::new().fg(ACCENT2))])
 }
 
 fn info_language(buf: &mut Buffer, area: Rect, app: &App) {
@@ -935,9 +860,9 @@ fn info_network(buf: &mut Buffer, area: Rect, app: &App) {
     let t = secs(g.born);
     let mirror = super::value_of(&app.cfg, Item::Mirror).0;
     let link = if app.online.0 {
-        Line::from(vec![Span::styled("√ ", Style::new().fg(Color::Green).bold()), Span::raw("network link is up")])
+        Line::from(vec![Span::styled("√ ", Style::new().fg(theme::OK).bold()), Span::raw("network link is up")])
     } else {
-        Line::from(vec![Span::styled("× ", Style::new().fg(Color::Yellow).bold()), Span::raw("no network link")])
+        Line::from(vec![Span::styled("× ", Style::new().fg(theme::WARN).bold()), Span::raw("no network link")])
     };
     let mut lines = vec![link, Line::raw("")];
     match &g.net {
@@ -950,16 +875,16 @@ fn info_network(buf: &mut Buffer, area: Rect, app: &App) {
             lines.push(Line::styled(format!("    {:.0} s", secs(*since)), Style::new().fg(DIM)));
         }
         Net::Ok => {
-            let pulse = if ((secs(g.since) * 3.0) as u64).is_multiple_of(2) { Color::LightGreen } else { Color::Green };
+            let pulse = if ((secs(g.since) * 3.0) as u64).is_multiple_of(2) { theme::OK } else { theme::OK };
             lines.push(Line::from(vec![
                 Span::styled("√ ", Style::new().fg(pulse).bold()),
                 Span::raw(format!("{mirror} answered")),
             ]));
             lines.push(Line::raw(""));
-            lines.push(Line::styled("You're online. Continue.", Style::new().fg(Color::Green)));
+            lines.push(Line::styled("You're online. Continue.", Style::new().fg(theme::OK)));
         }
         Net::Failed(e) => {
-            lines.push(Line::from(vec![Span::styled("× ", Style::new().fg(Color::Red).bold()), Span::raw(e.clone())]));
+            lines.push(Line::from(vec![Span::styled("× ", Style::new().fg(theme::ACCENT_TEXT).bold()), Span::raw(e.clone())]));
             lines.push(Line::raw(""));
             lines.push(Line::styled("Cable: plug it in, this page checks again by itself.", Style::new()));
             lines.push(Line::styled("Wi-Fi: press q, run  wifi  to connect, then wired-install again.", Style::new()));
@@ -994,9 +919,9 @@ fn segments(app: &App) -> Vec<Seg> {
         for p in cfg.plan() {
             let (color, target) = match p.label {
                 "Root" => (ACCENT, true),
-                "EFI system" => (Color::Cyan, false),
-                "Swap" => (Color::Yellow, false),
-                _ => (Color::DarkGray, false),
+                "EFI system" => (theme::DATA_EFI, false),
+                "Swap" => (theme::DATA_SWAP, false),
+                _ => (theme::DATA_EXTRA, false),
             };
             let label = if p.label == "Root" { "Wired Linux".to_string() } else { p.label.to_string() };
             segs.push(Seg { frac: (p.mib * 1024 * 1024) as f64 / total, color, target, label });
@@ -1009,24 +934,24 @@ fn segments(app: &App) -> Vec<Seg> {
         let (color, label) = if replaced {
             (ACCENT, "Wired Linux".to_string())
         } else if p.is_esp() {
-            (Color::Cyan, "EFI".to_string())
+            (theme::DATA_EFI, "EFI".to_string())
         } else if p.kind.starts_with("Windows") || p.kind.starts_with("Microsoft") {
-            (Color::Blue, if p.label.is_empty() { p.kind.to_string() } else { p.label.clone() })
+            (theme::DATA_OTHER, if p.label.is_empty() { p.kind.to_string() } else { p.label.clone() })
         } else {
-            (Color::Green, if p.label.is_empty() { p.fs.clone() } else { p.label.clone() })
+            (theme::DATA_ROOT, if p.label.is_empty() { p.fs.clone() } else { p.label.clone() })
         };
         items.push((p.start_lba, Seg { frac: p.size() as f64 / total, color, target: replaced, label }));
     }
     for r in &app.layout.free {
         let chosen = cfg.mode == Mode::FreeSpace && cfg.free.as_ref() == Some(r);
-        let (color, label) = if chosen { (ACCENT, "Wired Linux".to_string()) } else { (Color::DarkGray, "free".to_string()) };
+        let (color, label) = if chosen { (ACCENT, "Wired Linux".to_string()) } else { (theme::LINE, "free".to_string()) };
         items.push((r.start_lba, Seg { frac: r.size() as f64 / total, color, target: chosen, label }));
     }
     items.sort_by_key(|(s, _)| *s);
     items.into_iter().map(|(_, s)| s).collect()
 }
 
-fn disk_bar(app: &App, width: usize, since: Instant) -> Vec<Line<'static>> {
+fn disk_bar(app: &App, width: usize) -> Vec<Line<'static>> {
     let segs = segments(app);
     if segs.is_empty() || width < 10 {
         return Vec::new();
@@ -1037,19 +962,16 @@ fn disk_bar(app: &App, width: usize, since: Instant) -> Vec<Line<'static>> {
         let big = (0..widths.len()).max_by_key(|&i| widths[i]).unwrap_or(0);
         widths[big] = (widths[big] as isize + width as isize - sum as isize).max(1) as usize;
     }
-    let grow = ease(secs(since) * 1000.0 / BAR_MS);
-    let pulse = (secs(since) * 2.0).sin() > 0.0;
     let mut top = Vec::new();
     let mut legend = Vec::new();
     for (s, w) in segs.iter().zip(&widths) {
         if s.target {
-            let full = ((*w as f64) * grow).round() as usize;
-            let c = if grow >= 1.0 && pulse { Color::LightMagenta } else { s.color };
-            top.push(Span::styled("█".repeat(full), Style::new().fg(c)));
-            top.push(Span::styled("░".repeat(w - full), Style::new().fg(Color::DarkGray)));
+            top.push(Span::styled("█", Style::new().fg(ACCENT)));
+            top.push(Span::styled("█".repeat(w.saturating_sub(1)), Style::new().fg(theme::PAPER)));
+        } else if s.label == "free" {
+            top.push(Span::styled("░".repeat(*w), Style::new().fg(theme::LINE)));
         } else {
-            let ch = if s.label == "free" { "░" } else { "█" };
-            top.push(Span::styled(ch.repeat(*w), Style::new().fg(s.color)));
+            top.push(Span::styled("█".repeat(*w), Style::new().fg(s.color)));
         }
     }
     for s in &segs {
@@ -1057,7 +979,8 @@ fn disk_bar(app: &App, width: usize, since: Instant) -> Vec<Line<'static>> {
             continue;
         }
         legend.push(Span::styled("■ ", Style::new().fg(s.color)));
-        legend.push(Span::styled(format!("{}  ", s.label), if s.target { Style::new().bold() } else { Style::new().fg(DIM) }));
+        let style = if s.target { Style::new().fg(theme::PAPER).bold() } else { Style::new().fg(DIM) };
+        legend.push(Span::styled(format!("{}  ", s.label.to_uppercase()), style));
     }
     vec![Line::from(top.clone()), Line::from(top), Line::from(legend)]
 }
@@ -1072,7 +995,7 @@ fn info_disk(buf: &mut Buffer, area: Rect, app: &App) {
         Line::styled(format!("{}  {}", d.model, human(d.size)), Style::new().bold()),
         Line::raw(""),
     ];
-    lines.extend(disk_bar(app, area.width as usize, app.guided.bar_since));
+    lines.extend(disk_bar(app, area.width as usize));
     lines.push(Line::raw(""));
     match cfg.mode {
         Mode::Erase => {
@@ -1080,28 +1003,28 @@ fn info_disk(buf: &mut Buffer, area: Rect, app: &App) {
             if n > 0 {
                 lines.push(Line::styled(
                     format!("Everything on this disk is erased ({n} partition{}).", if n == 1 { "" } else { "s" }),
-                    Style::new().fg(Color::Red).bold(),
+                    Style::new().fg(theme::ACCENT_TEXT).bold(),
                 ));
                 for p in app.layout.parts.iter().take(5) {
                     let what = if p.label.is_empty() { p.fs.clone() } else { format!("{} '{}'", p.fs, p.label) };
-                    lines.push(Line::styled(format!("  × {}  {}  {what}", p.path, human(p.size())), Style::new().fg(Color::Red)));
+                    lines.push(Line::styled(format!("  × {}  {}  {what}", p.path, human(p.size())), Style::new().fg(theme::ACCENT_TEXT)));
                 }
             } else {
-                lines.push(Line::styled("The disk is empty.", Style::new().fg(Color::Green)));
+                lines.push(Line::styled("The disk is empty.", Style::new().fg(theme::OK)));
             }
         }
         Mode::FreeSpace => {
             lines.push(Line::styled("A new partition is made in the free space.", Style::new()));
-            lines.push(Line::styled("Your other systems and files stay as they are.", Style::new().fg(Color::Green)));
+            lines.push(Line::styled("Your other systems and files stay as they are.", Style::new().fg(theme::OK)));
         }
         Mode::Existing => {
             if let Some(p) = &cfg.root_part {
-                lines.push(Line::styled(format!("{} is formatted: what's on it is lost.", p.path), Style::new().fg(Color::Red)));
+                lines.push(Line::styled(format!("{} is formatted: what's on it is lost.", p.path), Style::new().fg(theme::ACCENT_TEXT)));
                 if p.looks_like_os_root() {
-                    lines.push(Line::styled("It looks like another system's root!", Style::new().fg(Color::Red).bold()));
+                    lines.push(Line::styled("It looks like another system's root!", Style::new().fg(theme::ACCENT_TEXT).bold()));
                 }
             }
-            lines.push(Line::styled("The other partitions stay as they are.", Style::new().fg(Color::Green)));
+            lines.push(Line::styled("The other partitions stay as they are.", Style::new().fg(theme::OK)));
         }
     }
     if cfg.mode.shared() {
@@ -1134,9 +1057,9 @@ fn info_desktop(buf: &mut Buffer, area: Rect, app: &App) {
         let need = d.min_root_gib() * 1024 * 1024 * 1024;
         lines.push(Line::raw(""));
         if space < need {
-            lines.push(Line::styled(format!("Only {} for Wired: too small", human(space)), Style::new().fg(Color::Red).bold()));
+            lines.push(Line::styled(format!("Only {} for Wired: too small", human(space)), Style::new().fg(theme::ACCENT_TEXT).bold()));
         } else {
-            lines.push(Line::styled(format!("{} for Wired: plenty", human(space)), Style::new().fg(Color::Green)));
+            lines.push(Line::styled(format!("{} for Wired: plenty", human(space)), Style::new().fg(theme::OK)));
         }
     }
     para(buf, area, lines);
@@ -1172,11 +1095,11 @@ fn strength(pw: &str) -> (usize, &'static str, Color) {
     .min(5);
     let (label, color) = match score {
         0 => ("", DIM),
-        1 => ("too short", Color::Red),
-        2 => ("weak", Color::Red),
-        3 => ("fair", Color::Yellow),
-        4 => ("good", Color::Green),
-        _ => ("strong", Color::LightGreen),
+        1 => ("too short", theme::ACCENT_TEXT),
+        2 => ("weak", theme::ACCENT_TEXT),
+        3 => ("fair", theme::WARN),
+        4 => ("good", theme::OK),
+        _ => ("strong", theme::OK),
     };
     (score, label, color)
 }
@@ -1186,7 +1109,7 @@ fn meter(pw: &str, width: usize) -> Line<'static> {
     let filled = width * score / 5;
     Line::from(vec![
         Span::styled("█".repeat(filled), Style::new().fg(color)),
-        Span::styled("░".repeat(width - filled), Style::new().fg(Color::DarkGray)),
+        Span::styled("░".repeat(width - filled), Style::new().fg(theme::LINE)),
         Span::styled(format!(" {label}"), Style::new().fg(color)),
     ])
 }
@@ -1198,9 +1121,9 @@ fn info_account(buf: &mut Buffer, area: Rect, app: &App) {
     let (a, b) = (g.field(F::Pw), g.field(F::Pw2));
     if !b.is_empty() {
         lines.push(if a == b {
-            Line::styled("√ the passwords match", Style::new().fg(Color::Green))
+            Line::styled("√ the passwords match", Style::new().fg(theme::OK))
         } else {
-            Line::styled("× the passwords don't match yet", Style::new().fg(Color::Yellow))
+            Line::styled("× the passwords don't match yet", Style::new().fg(theme::WARN))
         });
     } else {
         lines.push(Line::raw(""));
@@ -1209,8 +1132,8 @@ fn info_account(buf: &mut Buffer, area: Rect, app: &App) {
     let user = g.field(F::User).trim();
     if !user.is_empty() {
         match system::valid_username(user) {
-            Ok(()) => lines.push(Line::styled(format!("√ you'll log in as {user}"), Style::new().fg(Color::Green))),
-            Err(e) => lines.push(Line::styled(format!("× username: {e}"), Style::new().fg(Color::Yellow))),
+            Ok(()) => lines.push(Line::styled(format!("√ you'll log in as {user}"), Style::new().fg(theme::OK))),
+            Err(e) => lines.push(Line::styled(format!("× username: {e}"), Style::new().fg(theme::WARN))),
         }
     } else {
         lines.push(Line::styled("Lowercase letters and digits, like lain.", Style::new().fg(DIM)));
@@ -1242,7 +1165,6 @@ fn info_security(buf: &mut Buffer, area: Rect, app: &App) {
 
 fn info_review(buf: &mut Buffer, area: Rect, app: &App) {
     let cfg = &app.cfg;
-    let g = &app.guided;
     let mut lines = Vec::new();
     if let Some(d) = &cfg.disk {
         let how = match cfg.mode {
@@ -1252,7 +1174,7 @@ fn info_review(buf: &mut Buffer, area: Rect, app: &App) {
         };
         lines.push(kv("Disk", format!("{} {}", d.path, human(d.size))));
         lines.push(kv("How", how.into()));
-        lines.extend(disk_bar(app, area.width as usize, g.bar_since).into_iter().take(1));
+        lines.extend(disk_bar(app, area.width as usize).into_iter().take(1));
     } else {
         lines.push(kv("Disk", "not chosen".into()));
     }
@@ -1273,13 +1195,13 @@ fn info_review(buf: &mut Buffer, area: Rect, app: &App) {
     let problems = cfg.problems();
     lines.push(Line::raw(""));
     if problems.is_empty() {
-        lines.push(Line::styled("√ Everything is set.", Style::new().fg(Color::Green).bold()));
+        lines.push(Line::styled("√ Everything is set.", Style::new().fg(theme::OK).bold()));
         if cfg.mode == Mode::Erase && !app.layout.parts.is_empty() {
-            lines.push(Line::styled("You'll be asked to type yes: the disk is erased.", Style::new().fg(Color::Red)));
+            lines.push(Line::styled("You'll be asked to type the disk name: the disk is erased.", Style::new().fg(theme::ACCENT_TEXT)));
         }
     } else {
-        lines.push(Line::styled("Still missing:", Style::new().fg(Color::Yellow).bold()));
-        lines.extend(problems.into_iter().map(|p| Line::styled(format!("  • {p}"), Style::new().fg(Color::Yellow))));
+        lines.push(Line::styled("Still missing:", Style::new().fg(theme::WARN).bold()));
+        lines.extend(problems.into_iter().map(|p| Line::styled(format!("  • {p}"), Style::new().fg(theme::WARN))));
     }
     para(buf, area, lines);
 }

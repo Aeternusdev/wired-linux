@@ -6,6 +6,7 @@ mod guided;
 mod hw;
 mod install;
 mod system;
+mod theme;
 
 use std::io;
 use std::process::Command;
@@ -22,9 +23,9 @@ use ratatui::{DefaultTerminal, Frame};
 use install::{BootMode, Config, Desktop, Fs, LOCALES, MIRRORS, Mode, Msg, STEPS, Swap, User};
 use system::{Disk, DiskLayout, FreeRegion, PartInfo, fmt_mib, human};
 
-const ACCENT: Color = Color::Magenta;
-const ACCENT2: Color = Color::Cyan;
-const DIM: Color = Color::DarkGray;
+const ACCENT: Color = theme::ACCENT;
+const ACCENT2: Color = theme::PAPER;
+const DIM: Color = theme::MUTED;
 
 // ------------------------------------------------------------------ model ---
 
@@ -649,16 +650,16 @@ fn confirm_popup(app: &App) -> Popup {
             } else {
                 String::new()
             };
-            format!("ALL DATA on {} ({}, {}) will be lost.{what} Type 'yes':", d.path, d.model, human(d.size))
+            format!("This erases {} ({}, {}).{what} Type the disk name to continue:", d.path, d.model, human(d.size))
         }
         Mode::FreeSpace => format!(
-            "A new partition will be created in free space on {}. Other partitions are kept. The firmware gets a 'Wired Linux' boot entry. Type 'yes':",
+            "A new partition is created in free space on {}. Other partitions are kept. The firmware gets a 'Wired Linux' boot entry. Type the disk name to continue:",
             d.path
         ),
         Mode::Existing => {
             let p = cfg.root_part.as_ref().unwrap();
-            let warn = if p.looks_like_os_root() { " IT LOOKS LIKE ANOTHER SYSTEM'S ROOT!" } else { "" };
-            format!("{} ({}, {}) will be FORMATTED.{warn} Other partitions are kept. Type 'yes':", p.path, p.fs, human(p.size()))
+            let warn = if p.looks_like_os_root() { " It looks like another system's root." } else { "" };
+            format!("This formats {} ({}, {}).{warn} Other partitions are kept. Type the disk name to continue:", p.path, p.fs, human(p.size()))
         }
     };
     input("Last check", &prompt, "", false, Target::ConfirmErase)
@@ -973,8 +974,11 @@ fn apply_input(app: &mut App, target: Target, v: String) -> Result<Option<Popup>
             cfg.user = Some(User { name, password: v });
         }
         Target::ConfirmErase => {
-            if v.trim() != "yes" {
-                return Err("type yes to continue, or Esc to go back".into());
+            let path = cfg.disk.as_ref().map(|d| d.path.clone()).unwrap_or_default();
+            let typed = v.trim();
+            if typed.is_empty() || (typed != path && Some(typed) != path.strip_prefix("/dev/")) {
+                let name = path.strip_prefix("/dev/").unwrap_or(&path).to_string();
+                return Err(format!("type {name} to continue, or Esc to go back"));
             }
             let (tx, rx) = mpsc::channel();
             install::spawn(cfg.clone(), tx);
@@ -993,10 +997,16 @@ fn draw(f: &mut Frame, app: &mut App) {
     let [header, body, footer] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(5), Constraint::Length(1)]).areas(area);
 
+    let version = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION_ID=").map(|v| v.trim_matches('"').to_string())))
+        .unwrap_or_default();
+    let rule = (header.width as usize).saturating_sub(18 + version.len());
     f.render_widget(
         Line::from(vec![
-            Span::styled(" wired-install ", Style::new().bg(ACCENT).fg(Color::Black).bold()),
-            Span::styled("  Wired Linux installer", Style::new().fg(DIM)),
+            Span::styled(" WIRED-INSTALL ", Style::new().fg(theme::PAPER).bold()),
+            Span::styled("─".repeat(rule), Style::new().fg(theme::LINE)),
+            Span::styled(format!(" {version} "), Style::new().fg(DIM)),
         ]),
         header,
     );
@@ -1125,12 +1135,12 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
             let line = match it {
                 Item::Install => Line::from(Span::styled(
                     "Install",
-                    if ready { Style::new().fg(Color::Green).bold() } else { Style::new().fg(DIM) },
+                    if ready { Style::new().fg(theme::OK).bold() } else { Style::new().fg(DIM) },
                 )),
-                Item::Abort => Line::from(Span::styled("Abort", Style::new().fg(Color::Red))),
+                Item::Abort => Line::from(Span::styled("Abort", Style::new().fg(theme::ACCENT_TEXT))),
                 _ => Line::from(vec![
                     Span::raw(format!("{:<20}", it.title())),
-                    Span::styled(val, if set { Style::new().fg(ACCENT2) } else { Style::new().fg(Color::Yellow) }),
+                    Span::styled(val, if set { Style::new().fg(ACCENT2) } else { Style::new().fg(theme::WARN) }),
                 ]),
             };
             ListItem::new(line)
@@ -1138,8 +1148,8 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
         .collect();
     let list = List::new(items)
         .block(Block::bordered().border_type(BorderType::Plain).title(" Settings ").border_style(Style::new().fg(ACCENT)))
-        .highlight_style(Style::new().bg(ACCENT).fg(Color::Black))
-        .highlight_symbol("> ");
+        .highlight_style(Style::new().bg(theme::SURFACE).fg(theme::PAPER).bold())
+        .highlight_symbol("┃ ");
     f.render_stateful_widget(list, left, &mut app.menu);
 
     let [help_area, plan_area] = Layout::vertical([Constraint::Length(6), Constraint::Min(4)]).areas(right);
@@ -1153,7 +1163,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
 
     let mut lines = Vec::new();
     match &app.cfg.disk {
-        None => lines.push(Line::styled("No disk selected.", Style::new().fg(Color::Yellow))),
+        None => lines.push(Line::styled("No disk selected.", Style::new().fg(theme::WARN))),
         Some(d) => {
             lines.push(Line::from(Span::styled(d.describe(), Style::new().bold())));
             lines.push(Line::raw(""));
@@ -1163,7 +1173,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
                 if !app.layout.parts.is_empty() {
                     lines.push(Line::styled(
                         format!("{} existing partition(s) will be DESTROYED", app.layout.parts.len()),
-                        Style::new().fg(Color::Red).bold(),
+                        Style::new().fg(theme::ACCENT_TEXT).bold(),
                     ));
                 }
                 erase_layout_lines(app, &mut lines);
@@ -1183,7 +1193,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
             } else {
                 lines.push(Line::styled(
                     "Network: not connected (plug in a cable, or quit and run: wifi)",
-                    Style::new().fg(Color::Yellow),
+                    Style::new().fg(theme::WARN),
                 ));
             }
             let wifi = std::fs::read_to_string("/etc/wpa_supplicant/wpa_supplicant.conf")
@@ -1222,11 +1232,11 @@ fn shared_layout_lines(app: &App, lines: &mut Vec<Line<'static>>) {
     let mut rows: Vec<(u64, Line<'static>)> = Vec::new();
     for p in &app.layout.parts {
         let (tag, style) = if cfg.mode == Mode::Existing && cfg.root_part.as_ref().is_some_and(|r| r.index == p.index) {
-            ("FORMAT -> /", Style::new().fg(Color::Red).bold())
+            ("FORMAT -> /", Style::new().fg(theme::ACCENT_TEXT).bold())
         } else if cfg.esp_part.as_ref().is_some_and(|e| e.index == p.index) {
             ("shared -> /boot", Style::new().fg(ACCENT))
         } else {
-            ("keep", Style::new().fg(Color::Green))
+            ("keep", Style::new().fg(theme::OK))
         };
         let what = if p.label.is_empty() { p.fs.clone() } else { format!("{} '{}'", p.fs, p.label) };
         rows.push((
@@ -1245,8 +1255,8 @@ fn shared_layout_lines(app: &App, lines: &mut Vec<Line<'static>>) {
             rows.push((
                 r.start_lba,
                 Line::from(vec![
-                    Span::styled(" + ", Style::new().fg(Color::Yellow)),
-                    Span::styled(format!("{:<16}", "NEW -> /"), Style::new().fg(Color::Yellow).bold()),
+                    Span::styled(" + ", Style::new().fg(theme::WARN)),
+                    Span::styled(format!("{:<16}", "NEW -> /"), Style::new().fg(theme::WARN).bold()),
                     Span::styled(format!("{:>10}", human(r.size())), Style::new().fg(ACCENT2)),
                     Span::raw(format!("  {} 'wired'", cfg.root_fs_label())),
                 ]),
@@ -1274,7 +1284,7 @@ fn draw_popup(f: &mut Frame, area: Rect, p: &mut Popup) {
             f.render_widget(
                 Paragraph::new(text)
                     .wrap(Wrap { trim: false })
-                    .block(Block::bordered().title(format!(" {title} ")).border_style(Style::new().fg(Color::Yellow))),
+                    .block(Block::bordered().title(format!(" {title} ")).border_style(Style::new().fg(theme::WARN))),
                 r,
             );
         }
@@ -1291,8 +1301,8 @@ fn draw_popup(f: &mut Frame, area: Rect, p: &mut Popup) {
             );
             let list_items: Vec<ListItem> = visible.iter().map(|&i| ListItem::new(items[i].as_str())).collect();
             let list = List::new(list_items)
-                .highlight_style(Style::new().bg(ACCENT).fg(Color::Black))
-                .highlight_symbol("> ");
+                .highlight_style(Style::new().bg(theme::SURFACE).fg(theme::PAPER).bold())
+                .highlight_symbol("┃ ");
             f.render_stateful_widget(list, list_area, state);
             let ftext = if filter.is_empty() {
                 Line::styled("type to filter", Style::new().fg(DIM))
@@ -1314,7 +1324,7 @@ fn draw_popup(f: &mut Frame, area: Rect, p: &mut Popup) {
                 ]),
             ];
             if let Some(e) = error {
-                lines.push(Line::styled(e.as_str(), Style::new().fg(Color::Red)));
+                lines.push(Line::styled(e.as_str(), Style::new().fg(theme::ACCENT_TEXT)));
             }
             f.render_widget(
                 Paragraph::new(lines)
@@ -1355,7 +1365,7 @@ fn draw_progress(
 ) {
     let [top, gauge_area, tip_area, log_area] = Layout::vertical([
         Constraint::Length(STEPS.len() as u16 + 2),
-        Constraint::Length(1),
+        Constraint::Length(2),
         Constraint::Length(1),
         Constraint::Min(3),
     ])
@@ -1367,17 +1377,36 @@ fn draw_progress(
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let (mark, style) = if ok || i < step {
-                ("[ √ ]".to_string(), Style::new().fg(Color::Green))
+            let num = format!("{:02} ", i + 1);
+            let name = s.to_uppercase();
+            let mut spans = if ok || i < step {
+                vec![
+                    Span::raw("  "),
+                    Span::styled(num, Style::new().fg(theme::MUTED_LIGHT)),
+                    Span::styled(format!("{name:<28}"), Style::new().fg(DIM)),
+                    Span::styled("√", Style::new().fg(theme::OK)),
+                ]
             } else if i == step && failed {
-                ("[ × ]".to_string(), Style::new().fg(Color::Red).bold())
+                vec![
+                    Span::styled("┃ ", Style::new().fg(ACCENT)),
+                    Span::styled(num, Style::new().fg(theme::ACCENT_TEXT)),
+                    Span::styled(format!("{name:<28}"), Style::new().fg(theme::PAPER).bold()),
+                    Span::styled("×", Style::new().fg(theme::ACCENT_TEXT).bold()),
+                ]
             } else if i == step && done.is_none() {
-                (format!("[{}]", guided::spinner(anim.t)), Style::new().fg(ACCENT).bold())
+                vec![
+                    Span::styled("┃ ", Style::new().fg(ACCENT)),
+                    Span::styled(num, Style::new().fg(DIM)),
+                    Span::styled(format!("{name:<28}"), Style::new().fg(theme::PAPER).bold()),
+                    Span::styled(guided::spinner(anim.t), Style::new().fg(theme::PAPER)),
+                ]
             } else {
-                ("[   ]".to_string(), Style::new().fg(DIM))
+                vec![
+                    Span::raw("  "),
+                    Span::styled(num, Style::new().fg(theme::MUTED_LIGHT)),
+                    Span::styled(name, Style::new().fg(theme::MUTED_LIGHT)),
+                ]
             };
-            let text_style = if i == step && done.is_none() { Style::new().fg(Color::White).bold() } else { Style::new() };
-            let mut spans = vec![Span::styled(format!(" {mark} "), style), Span::styled(*s, text_style)];
             if i == step
                 && done.is_none()
                 && let Some((_, label)) = sub
@@ -1390,63 +1419,64 @@ fn draw_progress(
     let secs = anim.elapsed.as_secs();
     let clock = format!(" {:02}:{:02} ", secs / 60, secs % 60);
     let title = match &done {
-        None => " Installing ".to_string(),
-        Some((true, _)) => " Done! ".to_string(),
-        Some((false, _)) => " Installation failed ".to_string(),
-    };
-    let border = match &done {
-        Some((true, _)) => Color::Green,
-        Some((false, _)) => Color::Red,
-        None => ACCENT,
+        None => " INSTALLING ",
+        Some((true, _)) => " INSTALLED ",
+        Some((false, _)) => " FAILED ",
     };
     f.render_widget(
         Paragraph::new(lines).block(
             Block::bordered()
-                .border_type(BorderType::Rounded)
-                .title(title)
+                .border_type(BorderType::Plain)
+                .title(Line::styled(title, Style::new().fg(theme::PAPER).bold()))
                 .title_top(Line::styled(clock, Style::new().fg(DIM)).right_aligned())
-                .border_style(Style::new().fg(border)),
+                .border_style(Style::new().fg(theme::LINE)),
         ),
         top,
     );
 
     let ratio = if ok { 1.0 } else { anim.gauge.clamp(0.0, 1.0) };
-    let w = gauge_area.width.saturating_sub(8) as usize;
+    let w = gauge_area.width.saturating_sub(10) as usize;
     let filled = ((ratio * w as f64) as usize).min(w);
-    let mut bar = vec![Span::raw(" ")];
+    let mut bar = vec![Span::raw("  ")];
     if filled > 0 {
-        let head = if done.is_none() { (anim.t * 18.0) as usize % (filled + 6) } else { usize::MAX };
-        for i in 0..filled {
-            let c = if i + 3 >= head && i <= head { Color::LightMagenta } else { border };
-            bar.push(Span::styled("█", Style::new().fg(c)));
-        }
+        bar.push(Span::styled("━".repeat(filled - 1), Style::new().fg(theme::PAPER)));
+        let tip = if ok { theme::PAPER } else if failed { theme::ACCENT_TEXT } else { ACCENT };
+        bar.push(Span::styled("━", Style::new().fg(tip)));
     }
-    bar.push(Span::styled("░".repeat(w - filled), Style::new().fg(Color::DarkGray)));
-    bar.push(Span::styled(format!(" {:>3.0}%", ratio * 100.0), Style::new().fg(border).bold()));
-    f.render_widget(Line::from(bar), gauge_area);
+    bar.push(Span::styled("─".repeat(w - filled), Style::new().fg(theme::LINE)));
+    bar.push(Span::styled(format!(" {:>3.0}%", ratio * 100.0), Style::new().fg(theme::PAPER)));
+    let counter = format!("  {:02} / {:02}  {}", (step + usize::from(!ok && done.is_none())).min(STEPS.len()), STEPS.len(), STEPS.get(step).copied().unwrap_or("done"));
+    f.render_widget(
+        Paragraph::new(vec![Line::from(bar), Line::styled(counter, Style::new().fg(DIM))]),
+        gauge_area,
+    );
 
     if done.is_none() {
         let tip = TIPS[(anim.elapsed.as_secs() / 9) as usize % TIPS.len()];
         f.render_widget(
-            Line::from(vec![Span::styled("  tip  ", Style::new().fg(ACCENT2)), Span::styled(tip, Style::new().fg(DIM))]),
+            Line::from(vec![Span::styled("  TIP   ", Style::new().fg(theme::MUTED_LIGHT)), Span::styled(tip, Style::new().fg(DIM))]),
             tip_area,
         );
     }
 
+    let version = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION_ID=").map(|v| v.trim_matches('"').to_string())))
+        .unwrap_or_default();
     let mut head: Vec<Line> = Vec::new();
     match &done {
         Some((true, _)) if scroll == 0 => {
-            let glow = if ((anim.t * 2.0) as u64).is_multiple_of(2) { Color::LightGreen } else { Color::Green };
             head = vec![
-                Line::styled(format!("√ Wired Linux was installed in {}:{:02}.", secs / 60, secs % 60), Style::new().fg(glow).bold()),
+                Line::styled(format!("Wired Linux {version} is installed."), Style::new().fg(theme::PAPER).bold()),
+                Line::styled(format!("Took {}:{:02}.", secs / 60, secs % 60), Style::new().fg(DIM)),
                 Line::raw(""),
-                Line::raw("Remove the installation media, then press r to reboot."),
-                Line::raw("Press q to go back to the live shell."),
+                Line::raw("Remove the install media, then press r to reboot."),
+                Line::styled("Press q to go back to the live shell.", Style::new().fg(DIM)),
             ];
         }
         Some((false, Some(e))) => {
             head = vec![
-                Line::styled(format!("Error: {e}"), Style::new().fg(Color::Red).bold()),
+                Line::styled(format!("× {e}"), Style::new().fg(theme::ACCENT_TEXT).bold()),
                 Line::styled(format!("Full log: {}", install::LOG_FILE), Style::new().fg(DIM)),
                 Line::raw(""),
             ];
@@ -1458,15 +1488,20 @@ fn draw_progress(
     let begin = end.saturating_sub(h);
     let mut text = head;
     if !matches!(&done, Some((true, _))) || scroll > 0 {
-        text.extend(log[begin..end].iter().map(|l| Line::styled(l.as_str(), Style::new().fg(Color::Gray))));
+        text.extend(log[begin..end].iter().map(|l| Line::styled(l.as_str(), Style::new().fg(DIM))));
     }
     let title = if scroll > 0 {
-        format!(" Log (lines {}-{} of {}, End to follow) ", begin + 1, end, log.len())
+        format!(" LOG  {}-{} / {}  End to follow ", begin + 1, end, log.len())
     } else {
-        " Log ".to_string()
+        " LOG ".to_string()
     };
     f.render_widget(
-        Paragraph::new(text).block(Block::bordered().border_type(BorderType::Rounded).title(title).border_style(Style::new().fg(DIM))),
+        Paragraph::new(text).block(
+            Block::bordered()
+                .border_type(BorderType::Plain)
+                .title(Line::styled(title, Style::new().fg(DIM)))
+                .border_style(Style::new().fg(theme::LINE)),
+        ),
         log_area,
     );
 }

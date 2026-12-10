@@ -408,120 +408,6 @@ fn push_disks(ui: &Installer, st: &State) {
     push_space(ui, st);
 }
 
-struct Canvas {
-    px: Vec<[f32; 3]>,
-    w: usize,
-    h: usize,
-    s: f32,
-}
-
-impl Canvas {
-    fn blend(&mut self, x: i64, y: i64, c: [f32; 3], a: f32) {
-        if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h || a <= 0.0 {
-            return;
-        }
-        let p = &mut self.px[y as usize * self.w + x as usize];
-        for k in 0..3 {
-            p[k] += (c[k] - p[k]) * a.min(1.0);
-        }
-    }
-
-    fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, c: [f32; 3]) {
-        let (x0, y0, x1, y1) = (x0 * self.s, y0 * self.s, x1 * self.s, y1 * self.s);
-        for y in y0.floor() as i64..y1.ceil() as i64 {
-            let cy = ((y as f32 + 1.0).min(y1) - (y as f32).max(y0)).clamp(0.0, 1.0);
-            for x in x0.floor() as i64..x1.ceil() as i64 {
-                let cx = ((x as f32 + 1.0).min(x1) - (x as f32).max(x0)).clamp(0.0, 1.0);
-                self.blend(x, y, c, cx * cy);
-            }
-        }
-    }
-
-    fn wire(&mut self, ax: f32, bx: f32, ay: f32, sag: f32, thick: f32, c: [f32; 3]) {
-        let (ax, bx, ay, sag, th) = (ax * self.s, bx * self.s, ay * self.s, sag * self.s, thick * self.s);
-        for x in ax.floor() as i64..bx.ceil() as i64 {
-            let t = ((x as f32 + 0.5 - ax) / (bx - ax)).clamp(0.0, 1.0);
-            let yc = ay + 4.0 * sag * t * (1.0 - t);
-            for y in (yc - th - 1.0).floor() as i64..(yc + th + 1.0).ceil() as i64 {
-                let d = (y as f32 + 0.5 - yc).abs();
-                self.blend(x, y, c, (th / 2.0 + 0.5 - d).clamp(0.0, 1.0));
-            }
-        }
-    }
-}
-
-fn rgb(hex: u32) -> [f32; 3] {
-    [((hex >> 16) & 255) as f32, ((hex >> 8) & 255) as f32, (hex & 255) as f32]
-}
-
-fn backdrop(pw: u32, ph: u32, scale: f32) -> slint::Image {
-    let (pw, ph) = (pw.max(1) as usize, ph.max(1) as usize);
-    let s = scale.max(0.5);
-    let (w, h) = (pw as f32 / s, ph as f32 / s);
-    let top = rgb(0x120d24);
-    let mid = rgb(0x221a3e);
-    let low = rgb(0x3a2850);
-    let warm = rgb(0xc2643c);
-    let mut c = Canvas { px: Vec::with_capacity(pw * ph), w: pw, h: ph, s };
-    for y in 0..ph {
-        let v = (y as f32 + 0.5) / ph as f32;
-        let base: [f32; 3] = if v < 0.6 {
-            let t = v / 0.6;
-            std::array::from_fn(|k| top[k] + (mid[k] - top[k]) * t)
-        } else {
-            let t = (v - 0.6) / 0.4;
-            std::array::from_fn(|k| mid[k] + (low[k] - mid[k]) * t)
-        };
-        for x in 0..pw {
-            let u = (x as f32 + 0.5) / pw as f32 - 0.5;
-            let glow = 0.2 * (-(1.0 - v) / 0.16).exp() * (1.0 - u * u * 2.2).max(0.0);
-            c.px.push(std::array::from_fn(|k| base[k] + (warm[k] - base[k]) * glow));
-        }
-    }
-    let roof = rgb(0x171030);
-    let mut x = 0.0f32;
-    let mut seed = 0x9e37u32;
-    while x < w {
-        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
-        let bw = 40.0 + (seed >> 16 & 63) as f32 * 1.6;
-        let bh = 18.0 + (seed >> 8 & 31) as f32 * 1.7;
-        let edge = (x / w - 0.5).abs() * 2.0;
-        let bh = bh * (0.55 + 0.6 * edge);
-        c.rect(x, h - bh, x + bw, h, roof);
-        if seed & 7 == 0 {
-            c.rect(x + bw * 0.3, h - bh - 14.0, x + bw * 0.3 + 3.0, h - bh, roof);
-        }
-        x += bw;
-    }
-    let ink = rgb(0x0c0918);
-    let line = rgb(0x0a0814);
-    for pole in [56.0, w - 56.0] {
-        c.rect(pole - 6.0, -4.0, pole + 6.0, h, ink);
-        c.rect(pole - 80.0, 88.0, pole + 80.0, 96.0, ink);
-        c.rect(pole - 52.0, 140.0, pole + 52.0, 146.0, ink);
-        for dx in [-50.0, 20.0, 60.0] {
-            c.rect(pole + dx - 2.5, 79.0, pole + dx + 2.5, 88.0, rgb(0x2a2340));
-        }
-        for dx in [-38.0, 38.0] {
-            c.rect(pole + dx - 2.0, 133.0, pole + dx + 2.0, 140.0, rgb(0x2a2340));
-        }
-        c.rect(pole - 4.0, 96.0, pole + 4.0, 98.0, ink);
-    }
-    c.rect(56.0 + 8.0, 190.0, 56.0 + 40.0, 252.0, ink);
-    c.rect(56.0 + 12.0, 184.0, 56.0 + 36.0, 190.0, ink);
-    c.wire(6.0, w - 6.0, 82.0, 62.0, 1.4, line);
-    c.wire(76.0, w - 76.0, 82.0, 54.0, 1.4, line);
-    c.wire(94.0, w - 94.0, 135.0, 40.0, 1.6, line);
-    c.wire(18.0, w - 18.0, 135.0, 70.0, 1.2, line);
-    let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(pw as u32, ph as u32);
-    for (i, (dst, src)) in buf.make_mut_slice().iter_mut().zip(c.px.iter()).enumerate() {
-        let dither = ((i * 7 + (i / pw) * 13) % 16) as f32 / 16.0 - 0.5;
-        let ch = |k: usize| (src[k] + dither).round().clamp(0.0, 255.0) as u8;
-        *dst = slint::Rgb8Pixel::new(ch(0), ch(1), ch(2));
-    }
-    slint::Image::from_rgb8(buf)
-}
-
 fn reveal_bar(ui: &Installer) {
     ui.set_bar_reveal(0.0);
     let weak = ui.as_weak();
@@ -756,22 +642,25 @@ fn confirm(ui: &Installer, st: &State) {
     let Some(d) = &cfg.disk else { return };
     match cfg.mode {
         Mode::Erase => {
-            ui.set_confirm_title(ss(format!("Erase {} and install Wired Linux?", d.model)));
+            ui.set_confirm_title(ss(format!("Erase {}", d.path)));
             let what = if st.layout.parts.is_empty() {
                 String::new()
             } else {
                 format!(" Its {} partition(s) are deleted.", st.layout.parts.len())
             };
             ui.set_confirm_text(ss(format!(
-                "Everything on {} ({}) will be lost.{what} This can't be undone.",
+                "This erases {} ({}, {}).{what} Type the disk name to continue.",
                 d.path,
+                d.model,
                 human(d.size)
             )));
+            ui.set_confirm_expect(ss(d.path.trim_start_matches("/dev/").to_string()));
             ui.set_confirm_button(ss("Erase and install"));
             ui.set_confirm_danger(true);
         }
         Mode::FreeSpace => {
-            ui.set_confirm_title(ss("Install Wired Linux alongside?"));
+            ui.set_confirm_title(ss("Install alongside"));
+            ui.set_confirm_expect(ss(String::new()));
             ui.set_confirm_text(ss(format!(
                 "A new partition is created in the free space of {}. Your other partitions are kept, and a menu at boot lets you choose the system.",
                 d.path
@@ -781,12 +670,14 @@ fn confirm(ui: &Installer, st: &State) {
         }
         Mode::Existing => {
             let p = cfg.root_part.as_ref().map(|p| format!("{} ({}, {})", p.path, p.fs, human(p.size()))).unwrap_or_default();
-            ui.set_confirm_title(ss("Replace this partition?"));
-            ui.set_confirm_text(ss(format!("{p} will be formatted and what's on it lost. The other partitions are kept.")));
+            ui.set_confirm_title(ss("Replace a partition"));
+            ui.set_confirm_text(ss(format!("This formats {p}. The other partitions are kept. Type the disk name to continue.")));
+            ui.set_confirm_expect(ss(d.path.trim_start_matches("/dev/").to_string()));
             ui.set_confirm_button(ss("Replace and install"));
             ui.set_confirm_danger(true);
         }
     }
+    ui.set_confirm_typed(ss(String::new()));
     ui.set_confirm_open(true);
 }
 
@@ -1140,26 +1031,6 @@ fn wire(ui: &Installer, st: &Rc<RefCell<State>>, exit: &Rc<Cell<i32>>) {
     }));
 
     ui.on_confirmed(with!(|ui, st| start_install(st, &ui)));
-
-    let weak2 = weak.clone();
-    let last = Cell::new((0u32, 0u32));
-    ui.on_resized(move |w, h| {
-        let Some(ui) = weak2.upgrade() else { return };
-        let scale = ui.window().scale_factor();
-        let size = ((w * scale).round() as u32, (h * scale).round() as u32);
-        if size != last.get() && size.0 > 0 && size.1 > 0 {
-            last.set(size);
-            ui.set_backdrop(backdrop(size.0, size.1, scale));
-        }
-    });
-    let weak3 = weak.clone();
-    Timer::single_shot(Duration::ZERO, move || {
-        if let Some(ui) = weak3.upgrade() {
-            let size = ui.window().size();
-            let scale = ui.window().scale_factor();
-            ui.invoke_resized(size.width as f32 / scale, size.height as f32 / scale);
-        }
-    });
 }
 
 mod vt {
@@ -1226,6 +1097,12 @@ fn setup(demo: bool, resume: Option<(String, String, String)>) -> (Installer, Rc
         .filter(|v| v.starts_with("Wired"))
         .unwrap_or_else(|| "Wired Linux".into());
     ui.set_version(ss(version));
+    let release = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .filter(|s| s.contains("Wired"))
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION_ID=").map(|v| v.trim_matches('"').to_string())))
+        .unwrap_or_default();
+    ui.set_release(ss(release));
     if let Some((k, l, t)) = &resume {
         st.cfg.keymap = k.clone();
         st.cfg.locale = l.clone();
@@ -1454,6 +1331,8 @@ mod shots {
         }
         ui.invoke_next();
         if want("confirm") {
+            let expect = ui.get_confirm_expect();
+            ui.set_confirm_typed(expect);
             shot("confirm");
         }
         ui.set_confirm_open(false);

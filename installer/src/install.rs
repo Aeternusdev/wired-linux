@@ -1176,7 +1176,9 @@ impl Installer<'_> {
         let mut extra = String::from("# Extra Limine entries, appended to limine.conf by wired-kernel.\n");
         for (label, path) in self.other_systems() {
             self.log(format!("  found {label}: {path}"));
-            extra += &format!("\n/{label}\n    protocol: efi\n    path: boot():{path}\n");
+            let short = path.split('/').nth(2).unwrap_or("other").to_lowercase();
+            let short = if short == "microsoft" { "windows".to_string() } else { short };
+            extra += &format!("\n/{short:<8} {:<18} chainload\n    protocol: efi\n    path: boot():{path}\n", "");
         }
         self.write("/etc/wired-boot/extra.conf", &extra)?;
 
