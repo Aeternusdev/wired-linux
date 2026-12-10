@@ -24,7 +24,7 @@ if [ "${TERM:-}" = linux ]; then
     SW=$(printf '\342\226\210\342\226\210')
 fi
 
-version=${VERSION_ID:-}
+version=${VERSION:-${VERSION_ID:-}}
 kernel=$(uname -r)
 host=$(hostname 2>/dev/null || cat /etc/hostname)
 user=$(id -un 2>/dev/null || echo "${USER:-root}")
@@ -65,7 +65,7 @@ base=${BASE:-live system}
 
 lines=$(
     {
-        printf '%s\t%s\n' os "Wired Linux $version"
+        printf '%s\t%s\n' os "Wired $version"
         printf '%s\t%s\n' base "$base"
         printf '%s\t%s\n' kernel "$kernel"
         [ -n "${DESKTOP:-}" ] && printf '%s\t%s\n' desktop "$DESKTOP"

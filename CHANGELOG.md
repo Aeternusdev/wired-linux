@@ -3,9 +3,9 @@
 Release notes for every Wired Linux version, newest first. `./build.sh release` publishes the
 section of the version being released next to its ISO, so write it before releasing.
 
-## 1.0rc2
+## 1.0rc2 (Weird)
 
-Fixes for what 1.0rc1 got wrong. Systems on 1.0rc1 update with `w -Syu`; installs with KDE
+Fixes for what 1.0rc1 got wrong, and the first release with a codename. Systems on 1.0rc1 update with `w -Syu`; installs with KDE
 Plasma pick up the fix on the next boot.
 
 - **KDE Plasma**: SDDM now starts once elogind is up. Before, it asked D-Bus for elogind at boot,
@@ -16,7 +16,9 @@ Plasma pick up the fix on the next boot.
   compose table for it.
 - **Graphical installer**: the install log follows the newest line on its own, stops following
   while you scroll up to read, wraps long lines, and fits the space left on the screen.
-
+- **Codenames**: every major version gets one, in order from the layers of *Serial Experiments
+  Lain*. 1.x is *Weird*: `fetch`, both installers, the login banner and `/etc/os-release`
+  (`VERSION`, `VERSION_CODENAME`) show it. The list is in the README.
 ## 1.0rc1
 The release candidate for 1.0: Wired gets its own look, from the boot menu to the desktop. 1.0
 follows once the exit criteria in the roadmap are met; systems on 1.0rc1 update to it with `w -Syu`.

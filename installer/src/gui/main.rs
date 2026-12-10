@@ -1100,7 +1100,7 @@ fn setup(demo: bool, resume: Option<(String, String, String)>) -> (Installer, Rc
     let release = std::fs::read_to_string("/etc/os-release")
         .ok()
         .filter(|s| s.contains("Wired"))
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION_ID=").map(|v| v.trim_matches('"').to_string())))
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION=").map(|v| v.trim_matches('"').to_string())))
         .unwrap_or_default();
     ui.set_release(ss(release));
     if let Some((k, l, t)) = &resume {

@@ -792,7 +792,7 @@ const LOGO: [&str; 6] = [
 fn draw_welcome(buf: &mut Buffer, area: Rect, app: &App, live: bool) {
     let version = std::fs::read_to_string("/etc/os-release")
         .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION_ID=").map(|v| v.trim_matches('"').to_string())))
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VERSION=").map(|v| v.trim_matches('"').to_string())))
         .unwrap_or_default();
     let top = area.y + area.height.saturating_sub(18) / 2;
     let x0 = area.x + area.width.saturating_sub(26) / 2;

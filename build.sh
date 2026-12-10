@@ -40,7 +40,9 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 ROOT=$PWD
 . overlay/etc/os-release
-PRETTY_NAME="$NAME $VERSION_ID"     # only VERSION_ID needs bumping in overlay/etc/os-release
+CODENAME=$(printf '%s' "${VERSION_CODENAME:?}" | sed 's/^./\U&/')
+VERSION="$VERSION_ID ($CODENAME)"
+PRETTY_NAME="$NAME $VERSION"     # only VERSION_ID (and VERSION_CODENAME) need bumping in overlay/etc/os-release
 KERNEL=${KERNEL:-7.3}
 STABLE=https://github.com/gregkh/linux.git
 ISO="$ROOT/out/wired-linux-${VERSION_ID}.iso"
@@ -111,12 +113,13 @@ if [ "${1:-}" = release ]; then
     openssl dgst -sha256 -sign "$PRIVKEY" -out "$REL/SHA256SUMS.sig" "$REL/SHA256SUMS"
     openssl dgst -sha256 -verify repo/wired-repo.pub.pem -signature "$REL/SHA256SUMS.sig" "$REL/SHA256SUMS" \
         >/dev/null || fail "the signature doesn't verify with repo/wired-repo.pub.pem (another key?)"
-    printf '# Wired Linux %s\n%s\n' "$VERSION_ID" "$notes" > "$REL/CHANGELOG.md"
+    printf '# Wired Linux %s\n%s\n' "$VERSION" "$notes" > "$REL/CHANGELOG.md"
     kernel=$(ls "$PKGS"/linux-wired-*.xbps 2>/dev/null | sed -n 's|.*/linux-wired-\(.*\)\.x86_64\.xbps$|\1|p' | head -n 1)
     sha=$(cut -d' ' -f1 "$REL/SHA256SUMS")
     cat > "$REL/latest.json" <<EOJ
 {
   "version": "$VERSION_ID",
+  "codename": "$CODENAME",
   "date": "$(date -u +%F)",
   "commit": "$(git rev-parse --short HEAD)",
   "kernel": "${kernel%_*}",
@@ -135,7 +138,7 @@ EOJ
     rclone copyto repo/wired-repo.pub.pem "$RELEASE_REMOTE/wired.pub.pem" --checksum --s3-no-check-bucket
     # last: the page only points at the new version once everything is there
     rclone copyto "$REL/latest.json" "$RELEASE_REMOTE/latest.json" --checksum --s3-no-check-bucket
-    git tag -a "v$VERSION_ID" -m "Wired Linux $VERSION_ID" -m "$notes"
+    git tag -a "v$VERSION_ID" -m "Wired Linux $VERSION" -m "$notes"
     log "Released: $RELEASE_URL/$VERSION_ID/$name (sha256 $sha)"
     log "Tagged v$VERSION_ID (git push --tags if this tree has a remote)"
     cat <<EOV
@@ -452,7 +455,7 @@ install -Dm644 packages/wired-base/wired-backgrounds.xml "$B/usr/share/gnome-bac
 install -Dm644 packages/wired-base/wired-wallpaper.js "$B/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/wired-wallpaper.js"
 install -Dm755 packages/wired-base/wired-wallpaper-xfce "$B/usr/libexec/wired/wallpaper-xfce"
 install -Dm644 packages/wired-base/wired-wallpaper-xfce.desktop "$B/etc/xdg/autostart/wired-wallpaper-xfce.desktop"
-printf ' WIRED LINUX %s\n \\n  \xc2\xb7  \\l  \xc2\xb7  kernel \\r\n\n' "$VERSION_ID" > "$WORK/issue"
+printf ' WIRED LINUX %s %s\n \\n  \xc2\xb7  \\l  \xc2\xb7  kernel \\r\n\n' "$VERSION_ID" "$(printf '%s' "$CODENAME" | tr '[:lower:]' '[:upper:]')" > "$WORK/issue"
 install -Dm644 "$WORK/issue"                    "$B/usr/lib/wired/issue"
 # elogind only as a runit service: D-Bus activation asks runit, greetd waits for elogind
 install -Dm644 packages/wired-base/login1.service "$B/etc/dbus-1/system-services/org.freedesktop.login1.service"
@@ -473,11 +476,11 @@ ln -sf /run/runit/supervise.greetd-log "$B/etc/sv/wired-greetd/log/supervise"
 install -Dm755 packages/wired-base/sv/wired-sddm/log/run "$B/etc/sv/wired-sddm/log/run"
 ln -sf /run/runit/supervise.sddm-log "$B/etc/sv/wired-sddm/log/supervise"
 chmod 644 "$B/etc/sv/wired-zram/conf"
-printf 'NAME="Wired Linux"\nVERSION_ID=%s\nBASE="Void Linux (glibc)"\n' "$VERSION_ID" > "$B/usr/lib/wired-release"
+printf 'NAME="Wired Linux"\nVERSION_ID=%s\nVERSION_CODENAME=%s\nBASE="Void Linux (glibc)"\n' "$VERSION_ID" "$VERSION_CODENAME" > "$B/usr/lib/wired-release"
 # /etc/os-release (what fastfetch & co. read) is Wired's: wired-base keeps it there (INSTALL and
 # at every boot), Void's base-files doesn't extract its own (noextract in 10-wired-ignore.conf)
 install -d "$B/usr/lib/wired"
-sed "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" overlay/etc/os-release > "$B/usr/lib/wired/os-release"
+sed -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" -e "s/^VERSION=.*/VERSION=\"$VERSION\"/" overlay/etc/os-release > "$B/usr/lib/wired/os-release"
 if [ -f "$WORK/wired-repo/url" ]; then
     install -Dm644 -t "$B/var/db/xbps/keys" "$WORK"/wired-repo/keys/*.plist
     printf '# The Wired Linux repository (wired-base; signed, key in /var/db/xbps/keys)\nrepository=%s\n' \
@@ -496,7 +499,7 @@ log "Building root filesystem"
 mkdir -p "$R"/{bin,sbin,usr/bin,usr/sbin,etc,proc,sys,dev,tmp,run,root,var/log,mnt}
 chmod 1777 "$R/tmp"
 cp -a overlay/. "$R/"
-sed -i "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" "$R/etc/os-release"
+sed -i -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" -e "s/^VERSION=.*/VERSION=\"$VERSION\"/" "$R/etc/os-release"
 # scripts must stay executable even if a copy of the repo lost the bits (init can't run rcS)
 chmod 755 "$R/etc/init.d/rcS" "$R/etc/init.d/rcK"
 for f in overlay/usr/bin/*; do chmod 755 "$R/usr/bin/${f##*/}"; done

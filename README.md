@@ -66,6 +66,22 @@ graphical installer, a text installer and a set of tools to install by hand.
 
 [`latest.json`](https://repo.lainiwakura.cc/iso/latest.json) always describes the newest release.
 
+### Versions and codenames
+
+Every major version has a codename, taken in order from the 13 layers of *Serial Experiments
+Lain*. Minor versions and release candidates keep their major's name: 1.0rc2, 1.0 and 1.1 are all
+*Weird*. It shows as `Wired Linux 1.0 (Weird)` and in `/etc/os-release` as `VERSION_CODENAME=weird`.
+
+| Major | Codename | Major | Codename | Major | Codename |
+|---|---|---|---|---|---|
+| 1 | Weird | 6 | Kids | 11 | Infornography |
+| 2 | Girls | 7 | Society | 12 | Landscape |
+| 3 | Psyche | 8 | Rumors | 13 | Ego |
+| 4 | Religion | 9 | Protocol | | |
+| 5 | Distortion | 10 | Love | | |
+
+After *Ego* the names come from the Wired itself: Cyberia, Accela, Navi, Knights, Copland,
+Schumann, Tachibana, in that order.
 ### Verify the download
 
 `SHA256SUMS` is signed with the repository key. The public key is
@@ -388,15 +404,18 @@ precedence. The installer itself only lives on the ISO.
 elogind runs only as its runit service. Void's elogind can also be started by whatever asks for it
 first: by D-Bus activation (wired-base's
 `/etc/dbus-1/system-services/org.freedesktop.login1.service` asks runit instead), or by a PAM
-session that opens before elogind is up. greetd starts without waiting, so for Sway and labwc its
-service is wired-base's `/etc/sv/wired-greetd` (still named `greetd` for `sv`). That service only
-starts greetd once elogind is on the bus.
+session that opens before elogind is up. greetd starts without waiting, and Void's SDDM service asks
+D-Bus for elogind before starting, so for Sway and labwc the service is wired-base's
+`/etc/sv/wired-greetd` (still named `greetd` for `sv`) and for KDE Plasma `/etc/sv/wired-sddm`
+(still named `sddm`). Both only start once elogind is on the bus.
 
 <details>
 <summary><b>Upgrading from older Wired versions</b></summary>
 
 - **Before 0.9.0 (Sway/labwc):** these systems switch to `wired-greetd` at their next boot
   (`/etc/runit/core-services/90-wired.sh`).
+- **Before 1.0rc2 (KDE Plasma):** these systems switch to `wired-sddm` at their next boot, the same
+  way.
 - **Before 0.8.2:** these installs had generated copies of the xbps files in `/etc/xbps.d/`.
   `wired-base` removes them so its own files take effect.
 - **Before 0.8:** switch with `w -Sy linux-wired`. If `/etc/xbps.d/20-wired-repo.conf` has the
