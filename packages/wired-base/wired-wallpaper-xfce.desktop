@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Wired wallpaper
+Exec=/usr/libexec/wired/wallpaper-xfce
+OnlyShowIn=XFCE;
+NoDisplay=true

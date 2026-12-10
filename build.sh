@@ -444,6 +444,11 @@ mkdir -p "$B/usr/share/backgrounds/wired"
 for v in field light; do
     WIRED_MARK=design/logo/wired-mark.svg sh packages/wired-base/wired-wall 3840x2160 "$v" -o "$B/usr/share/backgrounds/wired/$v.svg" >/dev/null
 done
+install -Dm644 packages/wired-base/90_wired.gschema.override "$B/usr/share/glib-2.0/schemas/90_wired.gschema.override"
+install -Dm644 packages/wired-base/wired-backgrounds.xml "$B/usr/share/gnome-background-properties/wired.xml"
+install -Dm644 packages/wired-base/wired-wallpaper.js "$B/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/wired-wallpaper.js"
+install -Dm755 packages/wired-base/wired-wallpaper-xfce "$B/usr/libexec/wired/wallpaper-xfce"
+install -Dm644 packages/wired-base/wired-wallpaper-xfce.desktop "$B/etc/xdg/autostart/wired-wallpaper-xfce.desktop"
 printf ' WIRED LINUX %s\n \\n  \xc2\xb7  \\l  \xc2\xb7  kernel \\r\n\n' "$VERSION_ID" > "$WORK/issue"
 install -Dm644 "$WORK/issue"                    "$B/usr/lib/wired/issue"
 # elogind only as a runit service: D-Bus activation asks runit, greetd waits for elogind

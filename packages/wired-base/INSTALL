@@ -17,4 +17,7 @@ if [ -f /usr/lib/wired/os-release ] && ! cmp -s /usr/lib/wired/os-release /etc/o
     cp /usr/lib/wired/os-release /etc/os-release
     chmod 644 /etc/os-release
 fi
+if command -v glib-compile-schemas >/dev/null 2>&1; then
+    glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1
+fi
 exit 0

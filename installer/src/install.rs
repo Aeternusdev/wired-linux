@@ -1628,18 +1628,19 @@ impl Installer<'_> {
                     // Void's /etc/sway/config ends with: include /etc/sway/config.d/*
                     self.write(
                         "/etc/sway/config.d/50-wired.conf",
-                        "# Wired Linux: audio + notifications\n\
+                        "# Wired Linux: audio, notifications, wallpaper\n\
                          exec pipewire\n\
-                         exec mako\n",
+                         exec mako\n\
+                         output * bg /usr/share/backgrounds/wired/field.svg fill #141210\n",
                     )?;
                 } else {
                     // system-wide fallback; a ~/.config/labwc/autostart replaces it
                     self.write(
                         "/etc/xdg/labwc/autostart",
-                        "# Wired Linux: audio, notifications, wallpaper colour\n\
+                        "# Wired Linux: audio, notifications, wallpaper\n\
                          pipewire >/dev/null 2>&1 &\n\
                          mako >/dev/null 2>&1 &\n\
-                         swaybg -c '#1a1024' >/dev/null 2>&1 &\n",
+                         swaybg -i /usr/share/backgrounds/wired/field.svg -m fill -c '#141210' >/dev/null 2>&1 &\n",
                     )?;
                 }
             }
@@ -1656,6 +1657,9 @@ impl Installer<'_> {
                      [Theme]\n\
                      Current=breeze\n",
                 )?;
+            }
+            Desktop::Gnome if self.exists("/usr/bin/glib-compile-schemas") => {
+                self.chroot(&["glib-compile-schemas", "/usr/share/glib-2.0/schemas"])?;
             }
             _ => {}
         }

@@ -1,0 +1,10 @@
+[org.gnome.desktop.background]
+picture-uri='file:///usr/share/backgrounds/wired/light.svg'
+picture-uri-dark='file:///usr/share/backgrounds/wired/field.svg'
+picture-options='zoom'
+primary-color='#141210'
+
+[org.gnome.desktop.screensaver]
+picture-uri='file:///usr/share/backgrounds/wired/field.svg'
+picture-options='zoom'
+primary-color='#141210'

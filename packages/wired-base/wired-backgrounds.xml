@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>Wired</name>
+    <filename>/usr/share/backgrounds/wired/light.svg</filename>
+    <filename-dark>/usr/share/backgrounds/wired/field.svg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#E9E4D8</pcolor>
+    <scolor>#141210</scolor>
+  </wallpaper>
+</wallpapers>
