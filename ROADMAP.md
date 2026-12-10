@@ -20,8 +20,8 @@ Without these, Wired can't be called stable.
 - [x] Wired's own files as packages, so 1.0 → 1.1 is a `w -Syu`, not a reinstall: `wired-base` has
       `w`, `fetch`, `wired-kernel`, the version, the xbps settings and the repository key (0.8.1).
       The installer stays on the ISO; artwork comes with the visual identity (1.0)
-- [x] Close the intermittent "mouse missing until replugged" bug (0.6): not seen again on nyx since
-      the modular kernel + udev in the initramfs (0.7); reopen if it comes back
+- [x] Close the intermittent "mouse missing until replugged" bug (0.6): not seen again on the
+      developer's PC since the modular kernel + udev in the initramfs (0.7); reopen if it comes back
 - [x] Broad kernel config: Wi-Fi, Bluetooth, Intel/NVIDIA GPUs, laptops, KVM, containers (~290 modules)
 
 ## 0.9 — hardware and a trustworthy installer
@@ -51,8 +51,9 @@ Without these, Wired can't be called stable.
 - [x] The disk options and Steam in the tests too: Btrfs, LUKS (passphrase typed over the serial
       port), swap kinds; the live system's tools checked before installing *(0.9.1)*
 - [x] Run it in GitHub Actions: every push (quick cases), everything on Sundays (`.github/workflows/test.yml`)
-- [ ] Real hardware list: nyx (AMD), at least one laptop and one Intel or NVIDIA machine
-      (waiting for hardware; also covers Wi-Fi and the laptop items above)
+- [ ] Real hardware list: the developer's PC (Xeon E3-1230 V2, Radeon RX 550, SATA SSD: text
+      installer + Sway, 0.9.2 with the installer fixes), at least one laptop and one NVIDIA
+      machine (waiting for hardware; also covers Wi-Fi and the laptop items above)
 - [ ] Hardware reports from users: an issue template asking for `fetch`, `lspci` and `dmesg`
 - [ ] The full matrix green again: the Sunday run of 2026-12-06 failed in "Install tests"
 
@@ -81,8 +82,9 @@ No new features: what's left is the page, the look and the promises.
 
 - [x] ISO with checksum and signature, published on R2 with a changelog (`./build.sh release`)
 - [ ] Wired page at `lainiwakura.cc/wired` (already the `HOME_URL` in `/etc/os-release`):
-      install guide, `w`, known issues
-- [ ] Visual identity: Limine theme, wallpaper, default desktop theme
+      install guide and `w` are up and follow each release *(1.0rc1)*; known issues still missing
+- [x] Visual identity: Limine and GRUB themes, console palette and font, wallpaper on every
+      desktop, GNOME login screen, new mark *(1.0rc1)*
 - [ ] Support policy: how 1.x systems keep getting `wired-base` and `linux-wired` updates, and
       until when
 
