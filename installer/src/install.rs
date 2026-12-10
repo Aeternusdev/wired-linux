@@ -1658,8 +1658,13 @@ impl Installer<'_> {
                      Current=breeze\n",
                 )?;
             }
-            Desktop::Gnome if self.exists("/usr/bin/glib-compile-schemas") => {
-                self.chroot(&["glib-compile-schemas", "/usr/share/glib-2.0/schemas"])?;
+            Desktop::Gnome => {
+                if self.exists("/usr/bin/glib-compile-schemas") {
+                    self.chroot(&["glib-compile-schemas", "/usr/share/glib-2.0/schemas"])?;
+                }
+                if self.exists("/usr/bin/dconf") {
+                    self.chroot(&["dconf", "update"])?;
+                }
             }
             _ => {}
         }

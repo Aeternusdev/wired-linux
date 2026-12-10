@@ -20,4 +20,7 @@ fi
 if command -v glib-compile-schemas >/dev/null 2>&1; then
     glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1
 fi
+if command -v dconf >/dev/null 2>&1; then
+    dconf update >/dev/null 2>&1
+fi
 exit 0

@@ -440,6 +440,9 @@ install -Dm644 packages/wired-base/terminus-8x16.bin "$B/usr/share/wired/terminu
 install -Dm644 packages/wired-base/terminus-OFL.txt "$B/usr/share/wired/terminus-OFL.txt"
 install -Dm755 packages/wired-base/wired-wall   "$B/usr/bin/wired-wall"
 install -Dm644 design/logo/wired-mark.svg       "$B/usr/share/wired/wired-mark.svg"
+install -Dm644 design/logo/wired-mark-paper.svg "$B/usr/share/wired/wired-mark-paper.svg"
+install -Dm644 packages/wired-base/gdm-dconf    "$B/etc/dconf/db/gdm.d/10-wired"
+install -Dm644 packages/wired-base/gdm-dconf-profile "$B/etc/dconf/profile/gdm"
 mkdir -p "$B/usr/share/backgrounds/wired"
 for v in field light; do
     WIRED_MARK=design/logo/wired-mark.svg sh packages/wired-base/wired-wall 3840x2160 "$v" -o "$B/usr/share/backgrounds/wired/$v.svg" >/dev/null

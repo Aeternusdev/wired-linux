@@ -1,0 +1,6 @@
+[org/gnome/login-screen]
+logo='/usr/share/wired/wired-mark-paper.svg'
+
+[org/gnome/desktop/interface]
+accent-color='slate'
+color-scheme='prefer-dark'
