@@ -319,7 +319,7 @@ always get back.
 1. Creates a GPT with a 1 MiB BIOS boot partition, a FAT32 ESP (`/boot`), an optional swap
    partition and the root (ext4 or Btrfs, optionally inside LUKS2), plus a swap file if you chose
    one.
-2. Runs `xbps-install -S -r /mnt base-system dracut <extras>` from the chosen Void mirror, along
+2. Runs `xbps-install -S -r /mnt base-system dracut fastfetch <extras>` from the chosen Void mirror, along
    with the firmware this machine needs: `linux-firmware-network` always (wired NICs, Wi-Fi,
    Bluetooth), and `-amd`, `-intel`, `-nvidia` or `-broadcom` when that GPU, CPU or Wi-Fi card is
    present. Void's own kernel and the firmware meta-packages are blocked with `ignorepkg` in
@@ -396,7 +396,8 @@ so `w -Syu` brings it to installed systems. It contains:
 - the runit services `wired-zram`, `wired-wifi`, `wired-greetd` and `wired-sddm`, which the
   installer enables when they apply
 - a [fastfetch](https://github.com/fastfetch-cli/fastfetch) setup with the Wired mark
-  (`/etc/xdg/fastfetch/config.jsonc`), used once you install fastfetch with `w -S fastfetch`
+  (`/etc/xdg/fastfetch/config.jsonc`); new installs get fastfetch itself, older ones with
+  `w -S fastfetch`
 
 To change one of the xbps files, copy it to `/etc/xbps.d/` under the same name, and the copy takes
 precedence. `/etc/xdg/fastfetch/config.jsonc` and `/etc/sv/wired-zram/conf` can be edited in place:

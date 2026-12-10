@@ -16,9 +16,9 @@ Plasma pick up the fix on the next boot.
   compose table for it.
 - **Graphical installer**: the install log follows the newest line on its own, stops following
   while you scroll up to read, wraps long lines, and fits the space left on the screen.
-- **fastfetch**: Wired ships a setup for it, with a larger Wired mark in ASCII and the palette's
-  colors. Install fastfetch with `w -S fastfetch`. Your edits to `/etc/xdg/fastfetch/config.jsonc`
-  survive updates.
+- **fastfetch**: installed by default, with Wired's setup: a larger Wired mark in ASCII and the
+  palette's colors. On older installs, add it with `w -S fastfetch`. Your edits to
+  `/etc/xdg/fastfetch/config.jsonc` survive updates.
 - **Codenames**: every major version gets one, in order from the layers of *Serial Experiments
   Lain*. 1.x is *Weird*: `fetch`, both installers, the login banner and `/etc/os-release`
   (`VERSION`, `VERSION_CODENAME`) show it. The list is in the README.

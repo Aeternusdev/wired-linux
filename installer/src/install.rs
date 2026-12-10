@@ -1284,6 +1284,7 @@ impl Installer<'_> {
         pkgs.push("linux-firmware-network".into());
         // crisper console font (same 8x16 cell size as the default)
         pkgs.push("terminus-font".into());
+        pkgs.push("fastfetch".into());
         // initramfs generator (Wired's kernel loads its GPU/input drivers as modules)
         pkgs.push("dracut".into());
         // firmware for this machine's GPU / Wi-Fi (plus AMD CPU microcode)
