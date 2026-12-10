@@ -393,11 +393,16 @@ so `w -Syu` brings it to installed systems. It contains:
   `ID_LIKE=void`)
 - the `ignorepkg` list, and the Wired repository with its signing key (`/usr/share/xbps.d/`,
   `/var/db/xbps/keys/`)
-- the runit services `wired-zram`, `wired-wifi` and `wired-greetd`, which the installer enables
-  when they apply
+- the runit services `wired-zram`, `wired-wifi`, `wired-greetd` and `wired-sddm`, which the
+  installer enables when they apply
+- a [fastfetch](https://github.com/fastfetch-cli/fastfetch) setup with the Wired mark
+  (`/etc/xdg/fastfetch/config.jsonc`), used once you install fastfetch with `w -S fastfetch`
 
 To change one of the xbps files, copy it to `/etc/xbps.d/` under the same name, and the copy takes
-precedence. The installer itself only lives on the ISO.
+precedence. `/etc/xdg/fastfetch/config.jsonc` and `/etc/sv/wired-zram/conf` can be edited in place:
+an update keeps your version and puts its own next to it as `.new-<version>`. A
+`~/.config/fastfetch/config.jsonc` overrides the system one. The installer itself only lives on the
+ISO.
 
 ### elogind and greetd
 

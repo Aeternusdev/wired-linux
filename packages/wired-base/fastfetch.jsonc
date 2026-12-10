@@ -1,0 +1,32 @@
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "type": "file",
+    "source": "/usr/share/wired/wired-mark.txt",
+    "color": { "1": "38;2;233;228;216" },
+    "padding": { "top": 1, "left": 2, "right": 3 }
+  },
+  "display": {
+    "separator": "",
+    "color": { "keys": "38;2;229;72;63", "title": "38;2;233;228;216" },
+    "key": { "width": 10 }
+  },
+  "modules": [
+    "title",
+    { "type": "separator", "string": "─" },
+    { "type": "os", "key": "os", "format": "{name} {version}" },
+    { "type": "kernel", "key": "kernel" },
+    { "type": "uptime", "key": "uptime" },
+    { "type": "packages", "key": "packages" },
+    { "type": "shell", "key": "shell" },
+    { "type": "de", "key": "desktop" },
+    { "type": "wm", "key": "wm" },
+    { "type": "terminal", "key": "terminal" },
+    { "type": "cpu", "key": "cpu" },
+    { "type": "gpu", "key": "gpu" },
+    { "type": "memory", "key": "memory" },
+    { "type": "disk", "key": "disk", "folders": "/" },
+    "break",
+    { "type": "colors", "symbol": "block", "block": { "range": [0, 7] } }
+  ]
+}

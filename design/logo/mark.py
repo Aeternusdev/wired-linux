@@ -49,16 +49,20 @@ def lockup(fill):
     )
 
 
-ASCII = (
-    '\\\\\\                    ///\n'
-    ' \\\\\\        /\\        ///\n'
-    '  \\\\\\      //\\\\      ///\n'
-    '   \\\\\\    ///\\\\\\    ///\n'
-    '    \\\\\\  ///  \\\\\\  ///\n'
-    '     \\\\\\///    \\\\\\///\n'
-)
-
-
+def ascii_art(rows, stroke, peak):
+    half = 2 * rows - 1 + stroke - peak
+    lines = []
+    for r in range(rows):
+        line = [" "] * (2 * half)
+        inner = 2 * rows - 2 + stroke - r
+        for i in range(stroke):
+            line[r + i] = "\\"
+            line[2 * half - 1 - r - i] = "/"
+            if r + stroke <= inner + i < half:
+                line[inner + i] = "/"
+                line[2 * half - 1 - inner - i] = "\\"
+        lines.append("".join(line).rstrip() + "\n")
+    return "".join(lines)
 def main():
     ink, paper = "#141210", "#E9E4D8"
     (HERE / "wired-mark.svg").write_text(mark(ink))
@@ -67,7 +71,8 @@ def main():
     (HERE / "wired-mark-16.svg").write_text(mark(ink, size=16, pad=4))
     (HERE / "wired-lockup.svg").write_text(lockup(ink))
     (HERE / "wired-lockup-paper.svg").write_text(lockup(paper))
-    (HERE / "wired-mark.txt").write_text(ASCII)
+    (HERE / "wired-mark.txt").write_text(ascii_art(6, 3, 1))
+    (HERE / "wired-mark-large.txt").write_text(ascii_art(10, 4, 2))
 
 
 if __name__ == "__main__":

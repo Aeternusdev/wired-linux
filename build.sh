@@ -444,6 +444,8 @@ install -Dm644 packages/wired-base/terminus-OFL.txt "$B/usr/share/wired/terminus
 install -Dm755 packages/wired-base/wired-wall   "$B/usr/bin/wired-wall"
 install -Dm644 design/logo/wired-mark.svg       "$B/usr/share/wired/wired-mark.svg"
 install -Dm644 design/logo/wired-mark-paper.svg "$B/usr/share/wired/wired-mark-paper.svg"
+install -Dm644 design/logo/wired-mark-large.txt "$B/usr/share/wired/wired-mark.txt"
+install -Dm644 packages/wired-base/fastfetch.jsonc "$B/etc/xdg/fastfetch/config.jsonc"
 install -Dm644 packages/wired-base/gdm-dconf    "$B/etc/dconf/db/gdm.d/10-wired"
 install -Dm644 packages/wired-base/gdm-dconf-profile "$B/etc/dconf/profile/gdm"
 mkdir -p "$B/usr/share/backgrounds/wired"
@@ -488,7 +490,7 @@ if [ -f "$WORK/wired-repo/url" ]; then
 fi
 (cd "$PKGS" && "$XB/xbps-create" -q -A x86_64 -n "$BPKG" \
     -s "Wired Linux base: w, fetch, wired-kernel, wired-snapshot, wifi, services, xbps settings" \
-    -D "dracut>=0" -F "/etc/sv/wired-zram/conf" \
+    -D "dracut>=0" -F "/etc/sv/wired-zram/conf /etc/xdg/fastfetch/config.jsonc" \
     -l MIT -H https://repo.lainiwakura.cc "$B")
 "$XB/xbps-rindex" -a "$PKGS"/*.xbps >/dev/null
 mkdir -p "$WORK/rootfs" "$WORK/iso/boot/grub" "$ROOT/out"
