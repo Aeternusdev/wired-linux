@@ -275,7 +275,7 @@ fi
 # against Void's keys) and unpacked here; the rootfs step copies the programs it needs and their
 # libraries. Change the list and the next build fetches again.
 VOID_MIRROR=${VOID_MIRROR:-https://repo-fastly.voidlinux.org/current}
-LIVE_VOID_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses-base eudev libinput libxkbcommon xkeyboard-config fontconfig font-mplus-ttf dejavu-fonts-ttf"
+LIVE_VOID_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses-base eudev libinput libxkbcommon xkeyboard-config fontconfig dejavu-fonts-ttf terminus-font"
 LIVE_VOID="$CACHE/live-void"
 if [ "$(cat "$LIVE_VOID/.pkgs" 2>/dev/null)" != "$LIVE_VOID_PKGS" ]; then
     log "Fetching Void packages for the live system: $LIVE_VOID_PKGS"
@@ -434,6 +434,18 @@ install -Dm644 packages/wired-base/10-wired-ignore.conf "$B/usr/share/xbps.d/10-
 install -m755  packages/wired-base/INSTALL      "$B/INSTALL"
 install -Dm755 packages/wired-base/wired-snapshot "$B/usr/bin/wired-snapshot"
 install -Dm755 overlay/usr/bin/wifi             "$B/usr/local/bin/wifi"
+install -Dm755 packages/wired-base/wired-palette "$B/usr/bin/wired-palette"
+install -Dm644 packages/wired-base/palette      "$B/usr/share/wired/palette"
+install -Dm644 packages/wired-base/terminus-8x16.bin "$B/usr/share/wired/terminus-8x16.bin"
+install -Dm644 packages/wired-base/terminus-OFL.txt "$B/usr/share/wired/terminus-OFL.txt"
+install -Dm755 packages/wired-base/wired-wall   "$B/usr/bin/wired-wall"
+install -Dm644 design/logo/wired-mark.svg       "$B/usr/share/wired/wired-mark.svg"
+mkdir -p "$B/usr/share/backgrounds/wired"
+for v in field light; do
+    WIRED_MARK=design/logo/wired-mark.svg sh packages/wired-base/wired-wall 3840x2160 "$v" -o "$B/usr/share/backgrounds/wired/$v.svg" >/dev/null
+done
+printf ' WIRED LINUX %s\n \\n  \xc2\xb7  \\l  \xc2\xb7  kernel \\r\n\n' "$VERSION_ID" > "$WORK/issue"
+install -Dm644 "$WORK/issue"                    "$B/usr/lib/wired/issue"
 # elogind only as a runit service: D-Bus activation asks runit, greetd waits for elogind
 install -Dm644 packages/wired-base/login1.service "$B/etc/dbus-1/system-services/org.freedesktop.login1.service"
 install -Dm644 packages/wired-base/core-services.sh "$B/etc/runit/core-services/90-wired.sh"
@@ -477,6 +489,9 @@ sed -i "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" "$R/etc/os-release"
 # scripts must stay executable even if a copy of the repo lost the bits (init can't run rcS)
 chmod 755 "$R/etc/init.d/rcS" "$R/etc/init.d/rcK"
 for f in overlay/usr/bin/*; do chmod 755 "$R/usr/bin/${f##*/}"; done
+install -Dm755 packages/wired-base/wired-palette "$R/usr/bin/wired-palette"
+install -Dm644 packages/wired-base/palette      "$R/usr/share/wired/palette"
+install -m644 "$WORK/issue"                     "$R/etc/issue"
 
 cp "$(command -v busybox)" "$R/bin/busybox"
 for applet in $("$R/bin/busybox" --list-full); do
@@ -568,16 +583,28 @@ cp -a "$LV/etc/udev/." "$R/etc/udev/" 2>/dev/null || true
 for f in "$R"/usr/lib/udev/*; do
     if [ -f "$f" ] && [ -x "$f" ]; then live_deps "$f"; fi
 done
-mkdir -p "$R/usr/share/X11" "$R/usr/share/fonts/mplus" "$R/usr/share/fonts/dejavu"
+OVERPASS="$CACHE/overpass-3.0.5.zip"
+if [ ! -f "$OVERPASS" ]; then
+    curl -fsSL -o "$OVERPASS.part" https://github.com/RedHatOfficial/Overpass/releases/download/v3.0.5/overpass-3.0.5.zip
+    mv "$OVERPASS.part" "$OVERPASS"
+fi
+echo "87d738d647546f95996f8a2ad9e2d4b19f93718e7a1695a3831d2d900d132562  $OVERPASS" | sha256sum -c --quiet
+mkdir -p "$R/usr/share/X11" "$R/usr/share/fonts/overpass" "$R/usr/share/fonts/dejavu"
+unzip -joq "$OVERPASS" -d "$R/usr/share/fonts/overpass" \
+    Overpass-3.0.5/webfonts/overpass-webfont/overpass-regular.ttf \
+    Overpass-3.0.5/webfonts/overpass-webfont/overpass-semibold.ttf \
+    Overpass-3.0.5/webfonts/overpass-mono-webfont/overpass-mono-regular.ttf \
+    Overpass-3.0.5/webfonts/overpass-mono-webfont/overpass-mono-semibold.ttf \
+    Overpass-3.0.5/LICENSE.md
 cp -a "$LV/usr/share/xkeyboard-config-2" "$R/usr/share/"
 ln -sfn /usr/share/xkeyboard-config-2 "$R/usr/share/X11/xkb"
 cp -a "$LV/usr/share/libinput" "$R/usr/share/"
 cp -a "$LV/etc/fonts" "$R/etc/"
 cp -a "$LV/usr/share/fontconfig" "$R/usr/share/"
-for w in light regular medium bold; do
-    install -m644 "$LV/usr/share/fonts/TTF/mplus-1p-$w.ttf" "$R/usr/share/fonts/mplus/"
-done
 install -m644 "$LV/usr/share/fonts/TTF/DejaVuSansMono.ttf" "$R/usr/share/fonts/dejavu/"
+mkdir -p "$R/usr/share/wired"
+gzip -dc "$LV/usr/share/kbd/consolefonts/ter-v16n.psf.gz" > "$R/usr/share/wired/ter-v16n.psf"
+install -m644 packages/wired-base/terminus-OFL.txt "$R/usr/share/wired/terminus-OFL.txt"
 # glibc's loader (libc.so.6 names it as NEEDED, so it's in /usr/lib already)
 [ -e "$R/usr/lib/ld-linux-x86-64.so.2" ] || cp -L "$LV/usr/lib/ld-linux-x86-64.so.2" "$R/usr/lib/"
 # terminal descriptions for cfdisk (ncurses)
@@ -660,39 +687,44 @@ fakeroot -- sh -c "
 cp "$KSRC/arch/x86/boot/bzImage" "$WORK/iso/boot/vmlinuz"
 
 # ------------------------------------------------------------------ GRUB ---
+mkdir -p "$WORK/iso/boot/grub/themes/wired"
+cp design/grub/* "$WORK/iso/boot/grub/themes/wired/"
 cat > "$WORK/iso/boot/grub/grub.cfg" <<EOF
 set timeout=5
 set default=0
 set color_normal=light-gray/black
-set color_highlight=black/magenta
 set menu_color_normal=light-gray/black
-set menu_color_highlight=black/magenta
+set menu_color_highlight=white/red
 
 insmod all_video
 insmod gfxterm
+insmod png
+loadfont unicode
+set gfxmode=auto
 terminal_output gfxterm
+set theme=/boot/grub/themes/wired/theme.txt
 
-menuentry "$PRETTY_NAME" {
+menuentry "wired    $(printf '%-18s' "$VERSION_ID") live" {
     linux  /boot/vmlinuz console=ttyS0,115200 console=tty0 quiet loglevel=3
     initrd /boot/initrd.gz
 }
-menuentry "$PRETTY_NAME (verbose boot)" {
-    linux  /boot/vmlinuz console=ttyS0,115200 console=tty0
-    initrd /boot/initrd.gz
-}
-menuentry "$PRETTY_NAME (text installer)" {
+menuentry "wired    $(printf '%-18s' "$VERSION_ID") text" {
     linux  /boot/vmlinuz console=ttyS0,115200 console=tty0 quiet loglevel=3 wired.text
     initrd /boot/initrd.gz
 }
-menuentry "$PRETTY_NAME (safe graphics: nomodeset)" {
+menuentry "wired    $(printf '%-18s' "$VERSION_ID") verbose" {
+    linux  /boot/vmlinuz console=ttyS0,115200 console=tty0
+    initrd /boot/initrd.gz
+}
+menuentry "wired    $(printf '%-18s' "$VERSION_ID") rescue" {
     linux  /boot/vmlinuz console=ttyS0,115200 console=tty0 nomodeset
     initrd /boot/initrd.gz
 }
 if [ "\$grub_platform" = "efi" ]; then
-    menuentry "UEFI firmware settings" { fwsetup }
+    menuentry "firmware settings" { fwsetup }
 fi
-menuentry "Reboot"    { reboot }
-menuentry "Power off" { halt }
+menuentry "reboot"    { reboot }
+menuentry "power off" { halt }
 EOF
 
 log "Creating ISO"

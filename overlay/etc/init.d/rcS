@@ -29,6 +29,8 @@ fi
 # Hotplug: mdev creates /dev/* nodes as hardware shows up (and loads drivers, see mdev.conf)
 echo /sbin/mdev > /proc/sys/kernel/hotplug
 mdev -s
+[ -r /usr/share/wired/ter-v16n.psf ] && loadfont < /usr/share/wired/ter-v16n.psf 2>/dev/null
+[ -x /usr/bin/wired-palette ] && /usr/bin/wired-palette /dev/tty1 /dev/tty2 /dev/tty3 /dev/console
 
 # Drivers built as modules (USB keyboards and mice, AMD GPUs...): every device names the
 # driver it wants in a "modalias", which modprobe resolves through modules.alias

@@ -1,0 +1,17 @@
+#!/bin/sh
+[ -r /usr/share/wired/palette ] || exit 0
+. /usr/share/wired/palette
+seq=
+i=0
+while [ "$i" -lt 16 ]; do
+    eval "c=\$WIRED_ANSI_$i"
+    seq="$seq$(printf '\033]P%x%s' "$i" "$c")"
+    i=$((i + 1))
+done
+if [ "$#" -eq 0 ]; then
+    set -- /dev/tty1 /dev/tty2 /dev/tty3 /dev/tty4 /dev/tty5 /dev/tty6
+fi
+for t in "$@"; do
+    [ -w "$t" ] && printf '%s\033[0m' "$seq" > "$t" 2>/dev/null
+done
+exit 0

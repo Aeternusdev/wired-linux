@@ -119,6 +119,10 @@ check_firmware() {
     done
 }
 
+label() { # label SYSTEM VERSION ROLE
+    printf '%-8s %-18s %s' "$1" "$2" "$3"
+}
+
 entry() { # entry TITLE KVER CMDLINE
     printf '\n/%s\n    protocol: linux\n    path: boot():%s/vmlinuz-%s\n    module_path: boot():%s/initramfs-%s.img\n    cmdline: %s\n' \
         "$1" "$REL" "$2" "$REL" "$2" "$(echo $3)"
@@ -132,15 +136,27 @@ write_limine() { # write_limine KVER... (default first)
         echo "# Limine config — written by wired-kernel. Don't edit it: change /etc/wired-boot.conf"
         echo "# (or /etc/wired-boot/extra.conf for more entries) and run wired-kernel."
         echo "timeout: ${TIMEOUT:-3}"
-        echo "interface_branding: Wired Linux"
-        echo "interface_branding_colour: 5"
-        entry "Wired Linux" "$newest" "$root ${CMDLINE:-}"
-        entry "Wired Linux (verbose boot)" "$newest" "$root"
-        entry "Wired Linux (safe graphics: nomodeset)" "$newest" "$root ${CMDLINE:-} nomodeset"
+        echo "interface_branding: WIRED LINUX"
+        echo "interface_branding_colour: 7"
+        if [ -r /usr/share/wired/palette ]; then
+            . /usr/share/wired/palette
+            echo "term_background: 00$WIRED_BG"
+            echo "term_foreground: $WIRED_FG"
+            echo "term_palette: $WIRED_LIMINE_PALETTE"
+            echo "term_palette_bright: $WIRED_LIMINE_PALETTE_BRIGHT"
+            echo "term_margin: 48"
+        fi
+        if [ -f "$KERNEL_DIR/terminus-8x16.bin" ]; then
+            echo "term_font: boot():$REL/terminus-8x16.bin"
+            echo "term_font_size: 8x16"
+        fi
+        entry "$(label wired "$newest" current)" "$newest" "$root ${CMDLINE:-}"
         shift
         for k; do
-            entry "Wired Linux (previous kernel $k)" "$k" "$root ${CMDLINE:-}"
+            entry "$(label wired "$k" previous)" "$k" "$root ${CMDLINE:-}"
         done
+        entry "$(label wired "$newest" verbose)" "$newest" "$root"
+        entry "$(label wired "$newest" rescue)" "$newest" "$root ${CMDLINE:-} nomodeset"
         if [ -s "$EXTRA" ]; then
             echo
             cat "$EXTRA"
@@ -166,6 +182,10 @@ update() {
     fi
     check_firmware
     REL=${KERNEL_DIR#"$ESP"}
+    if [ -f /usr/share/wired/terminus-8x16.bin ] && ! cmp -s /usr/share/wired/terminus-8x16.bin "$KERNEL_DIR/terminus-8x16.bin"; then
+        mkdir -p "$KERNEL_DIR"
+        cp /usr/share/wired/terminus-8x16.bin "$KERNEL_DIR/terminus-8x16.bin"
+    fi
 
     all=$(kernels)
     [ -n "$all" ] || die "no kernel in $MODDIR — leaving the boot menu as it is"

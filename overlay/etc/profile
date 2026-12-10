@@ -4,9 +4,9 @@ export TERM=${TERM:-linux}
 export EDITOR=vi
 export PAGER=less
 
-# prompt: user@host:dir
 if [ "$(id -u)" = 0 ]; then sym='#'; else sym='$'; fi
-PS1='\[\e[1;35m\]\u@\h\[\e[0m\]:\[\e[1;36m\]\w\[\e[0m\]'"$sym "
+wired_offline() { ip route 2>/dev/null | grep -q '^default' || printf '[offline] '; }
+PS1='\[\e[97m\]\h\[\e[37m\] \w \[\e[33m\]$(wired_offline)\[\e[37m\]'"$sym"'\[\e[0m\] '
 
 alias ls='ls --color=auto'
 alias ll='ls -lah'

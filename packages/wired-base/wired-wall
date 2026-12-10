@@ -1,0 +1,82 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+
+MARK=${WIRED_MARK:-/usr/share/wired/wired-mark.svg}
+
+usage() {
+    echo "usage: wired-wall [WIDTHxHEIGHT] [field|light|blank] [-o FILE]"
+    echo "       writes a wallpaper at that exact size (default: the screen's, or 1920x1080)"
+}
+
+size= variant=field out=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -o) out=${2:?}; shift ;;
+        field|light|blank) variant=$1 ;;
+        *x*) size=$1 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [ -z "$size" ]; then
+    for m in /sys/class/drm/card*-*/modes; do
+        [ -s "$m" ] || continue
+        size=$(head -n 1 "$m")
+        break
+    done
+fi
+size=${size:-1920x1080}
+w=${size%x*} h=${size#*x}
+case "$w$h" in *[!0-9]*|'') echo "wired-wall: bad size $size" >&2; exit 2 ;; esac
+
+case "$variant" in
+    field) bg=141210 fg=1C1A17 grain=0.03 ;;
+    light) bg=E9E4D8 fg=DED8CA grain=0.03 ;;
+    blank) bg=141210 fg= grain=0.03 ;;
+esac
+
+if [ -z "$out" ]; then
+    dir=${XDG_DATA_HOME:-$HOME/.local/share}/backgrounds
+    mkdir -p "$dir"
+    out=$dir/wired-$variant-${w}x$h.png
+fi
+
+shapes=
+if [ -n "$fg" ]; then
+    [ -r "$MARK" ] || { echo "wired-wall: $MARK is missing" >&2; exit 1; }
+    vb=$(sed -n 's/.*viewBox="\([^"]*\)".*/\1/p' "$MARK")
+    transform=$(echo "$vb" | awk -v W="$w" -v H="$h" '{
+        s = 1.0 * H / $4
+        tx = W - 0.07 * H - ($1 + $3) * s
+        ty = 0.16 * H - $2 * s
+        printf "translate(%.2f %.2f) scale(%.5f)", tx, ty, s
+    }')
+    body=$(sed -n '/<path/p' "$MARK" | sed "s/fill=\"#[0-9A-Fa-f]*\"/fill=\"#$fg\"/")
+    shapes="<g transform=\"$transform\">$body</g>"
+fi
+
+svg=$(cat <<EOF
+<svg xmlns="http://www.w3.org/2000/svg" width="$w" height="$h" viewBox="0 0 $w $h">
+  <filter id="grain" x="0" y="0" width="100%" height="100%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="7"/>
+    <feColorMatrix values="0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 $grain 0"/>
+  </filter>
+  <rect width="100%" height="100%" fill="#$bg"/>
+  $shapes
+  <rect width="100%" height="100%" filter="url(#grain)"/>
+</svg>
+EOF
+)
+
+case "$out" in
+    *.svg) printf '%s\n' "$svg" > "$out" ;;
+    *)
+        command -v rsvg-convert >/dev/null 2>&1 ||
+            { echo "wired-wall: rsvg-convert not found (w -S librsvg-utils), or use -o FILE.svg" >&2; exit 1; }
+        printf '%s\n' "$svg" | rsvg-convert -w "$w" -h "$h" -o "$out"
+        ;;
+esac
+echo "$out"

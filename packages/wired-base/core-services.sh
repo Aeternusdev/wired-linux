@@ -6,6 +6,11 @@ if [ -f /usr/lib/wired/os-release ] && ! cmp -s /usr/lib/wired/os-release /etc/o
     cp /usr/lib/wired/os-release /etc/os-release
 fi
 
+if [ -f /usr/lib/wired/issue ] && ! cmp -s /usr/lib/wired/issue /etc/issue 2>/dev/null; then
+    cp /usr/lib/wired/issue /etc/issue
+fi
+[ -x /usr/bin/wired-palette ] && /usr/bin/wired-palette
+
 # greetd from Wired's service directory, which starts greetd only once elogind is up (see
 # /etc/sv/wired-greetd/run). Systems installed before 0.9.0 linked Void's own.
 if [ "$(readlink /etc/runit/runsvdir/default/greetd 2>/dev/null)" = /etc/sv/greetd ] &&
