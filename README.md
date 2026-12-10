@@ -5,7 +5,7 @@
 **A small, independent Linux distribution on a Void Linux (glibc) base.**
 
 [![test](https://github.com/Aeternusdev/wired-linux/actions/workflows/test.yml/badge.svg)](https://github.com/Aeternusdev/wired-linux/actions/workflows/test.yml)
-![version](https://img.shields.io/badge/version-1.0rc1-blue)
+![version](https://img.shields.io/badge/version-1.0rc2-blue)
 ![arch](https://img.shields.io/badge/arch-x86__64-lightgrey)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
@@ -37,7 +37,7 @@ graphical installer, a text installer and a set of tools to install by hand.
 
 ![GNOME on Wired Linux, with fetch in a terminal](docs/screenshots/gnome-fetch.png)
 
-<sub>Wired Linux 1.0rc1 in QEMU, installed with the graphical installer.</sub>
+<sub>Wired Linux 1.0rc2 in QEMU, installed with the graphical installer.</sub>
 
 ## Highlights
 
@@ -61,7 +61,7 @@ graphical installer, a text installer and a set of tools to install by hand.
 
 | Version | Architecture | Size | Notes |
 |---|---|---|---|
-| **[1.0rc1](https://repo.lainiwakura.cc/iso/1.0rc1/wired-linux-1.0rc1.iso)** | x86_64 | 225 MB | Release candidate for 1.0, [release notes](CHANGELOG.md) |
+| **[1.0rc2](https://repo.lainiwakura.cc/iso/1.0rc2/wired-linux-1.0rc2.iso)** | x86_64 | 225 MB | Release candidate for 1.0, [release notes](CHANGELOG.md) |
 | [0.9.2](https://repo.lainiwakura.cc/iso/0.9.2/wired-linux-0.9.2.iso) | x86_64 | 240 MB | [Release notes](CHANGELOG.md) |
 
 [`latest.json`](https://repo.lainiwakura.cc/iso/latest.json) always describes the newest release.
@@ -72,7 +72,7 @@ graphical installer, a text installer and a set of tools to install by hand.
 [in this repository](repo/wired-repo.pub.pem), and the release server has a copy too:
 
 ```sh
-V=1.0rc1  # the version you downloaded
+V=1.0rc2  # the version you downloaded
 curl -O https://repo.lainiwakura.cc/iso/$V/SHA256SUMS \
      -O https://repo.lainiwakura.cc/iso/$V/SHA256SUMS.sig \
      -O https://repo.lainiwakura.cc/iso/wired.pub.pem

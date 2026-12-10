@@ -55,7 +55,8 @@ Without these, Wired can't be called stable.
       installer + Sway, 0.9.2 with the installer fixes), at least one laptop and one NVIDIA
       machine (waiting for hardware; also covers Wi-Fi and the laptop items above)
 - [ ] Hardware reports from users: an issue template asking for `fetch`, `lspci` and `dmesg`
-- [ ] The full matrix green again: the Sunday run of 2026-12-06 failed in "Install tests"
+- [ ] The full matrix green again: the Sunday run of 2026-12-06 failed on Plasma (a second
+      elogind outside runit, fixed in 1.0rc2); the run of 2026-12-09 lost its runner midway
 
 ## 0.9.2 — graphical installer
 
@@ -67,7 +68,7 @@ Without these, Wired can't be called stable.
       installer now waits for udev and retries once (root cause not pinned down: the log says
       what was in `/dev` if it happens again)
 - [x] The installer's own USB stick is never offered as a target
-- [ ] Dead keys (´ + a) in the graphical installer's text fields
+- [x] Dead keys (´ + a) in the graphical installer's text fields *(1.0rc2)*
 
 ## 0.10 — recovery without the ISO
 

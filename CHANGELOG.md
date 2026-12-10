@@ -3,8 +3,21 @@
 Release notes for every Wired Linux version, newest first. `./build.sh release` publishes the
 section of the version being released next to its ISO, so write it before releasing.
 
-## 1.0rc1
+## 1.0rc2
 
+Fixes for what 1.0rc1 got wrong. Systems on 1.0rc1 update with `w -Syu`; installs with KDE
+Plasma pick up the fix on the next boot.
+
+- **KDE Plasma**: SDDM now starts once elogind is up. Before, it asked D-Bus for elogind at boot,
+  which started a second elogind outside runit, and the elogind service then failed forever
+  ("already running"). The Sunday tests caught it on 2026-12-06.
+- **Graphical installer**: dead keys work in text fields: ´ then a types á, ~ then a types ã, on
+  every layout that has them (br-abnt2, us-intl, pt-latin1...). The live system ships the
+  compose table for it.
+- **Graphical installer**: the install log follows the newest line on its own, stops following
+  while you scroll up to read, wraps long lines, and fits the space left on the screen.
+
+## 1.0rc1
 The release candidate for 1.0: Wired gets its own look, from the boot menu to the desktop. 1.0
 follows once the exit criteria in the roadmap are met; systems on 1.0rc1 update to it with `w -Syu`.
 
