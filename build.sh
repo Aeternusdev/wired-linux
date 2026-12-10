@@ -459,16 +459,19 @@ install -Dm644 packages/wired-base/login1.service "$B/etc/dbus-1/system-services
 install -Dm644 packages/wired-base/core-services.sh "$B/etc/runit/core-services/90-wired.sh"
 # runit services (enabled by wired-install as needed); their state lives in /run, like Void's
 # (wired-greetd keeps greetd's names: it replaces Void's greetd service, see its run script)
-for sv in wired-greetd wired-zram wired-wifi; do
+for sv in wired-greetd wired-sddm wired-zram wired-wifi; do
     for f in packages/wired-base/sv/$sv/*; do
         if [ -f "$f" ]; then install -Dm755 "$f" "$B/etc/sv/$sv/${f##*/}"; fi
     done
     state=$sv
     if [ "$sv" = wired-greetd ]; then state=greetd; fi
+    if [ "$sv" = wired-sddm ]; then state=sddm; fi
     ln -sf "/run/runit/supervise.$state" "$B/etc/sv/$sv/supervise"
 done
 install -Dm755 packages/wired-base/sv/wired-greetd/log/run "$B/etc/sv/wired-greetd/log/run"
 ln -sf /run/runit/supervise.greetd-log "$B/etc/sv/wired-greetd/log/supervise"
+install -Dm755 packages/wired-base/sv/wired-sddm/log/run "$B/etc/sv/wired-sddm/log/run"
+ln -sf /run/runit/supervise.sddm-log "$B/etc/sv/wired-sddm/log/supervise"
 chmod 644 "$B/etc/sv/wired-zram/conf"
 printf 'NAME="Wired Linux"\nVERSION_ID=%s\nBASE="Void Linux (glibc)"\n' "$VERSION_ID" > "$B/usr/lib/wired-release"
 # /etc/os-release (what fastfetch & co. read) is Wired's: wired-base keeps it there (INSTALL and

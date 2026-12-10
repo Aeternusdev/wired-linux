@@ -17,3 +17,7 @@ if [ "$(readlink /etc/runit/runsvdir/default/greetd 2>/dev/null)" = /etc/sv/gree
     [ -x /etc/sv/wired-greetd/run ] && [ -e /etc/runit/runsvdir/default/elogind ]; then
     ln -sfn /etc/sv/wired-greetd /etc/runit/runsvdir/default/greetd
 fi
+if [ "$(readlink /etc/runit/runsvdir/default/sddm 2>/dev/null)" = /etc/sv/sddm ] &&
+    [ -x /etc/sv/wired-sddm/run ] && [ -e /etc/runit/runsvdir/default/elogind ]; then
+    ln -sfn /etc/sv/wired-sddm /etc/runit/runsvdir/default/sddm
+fi

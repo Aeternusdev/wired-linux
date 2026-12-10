@@ -1,0 +1,8 @@
+#!/bin/sh
+exec 2>&1
+sv check dbus >/dev/null || exit 1
+dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.NameHasOwner string:org.freedesktop.login1 2>/dev/null |
+    grep -q 'boolean true' || exit 1
+[ -r /etc/locale.conf ] && . /etc/locale.conf && export LANG
+exec sddm

@@ -1670,7 +1670,7 @@ impl Installer<'_> {
         }
         match d.display_manager() {
             // linked once wired-base is in (wired_services)
-            Some("greetd") => {}
+            Some("greetd") | Some("sddm") => {}
             Some(dm) => self.enable_service(dm)?,
             None => {}
         }
@@ -1696,6 +1696,15 @@ impl Installer<'_> {
             let _ = fs::remove_file(&link);
             self.log("  enable service greetd (/etc/sv/wired-greetd: starts once elogind is up)");
             symlink("/etc/sv/wired-greetd", &link).map_err(|e| e.to_string())?;
+        }
+        if cfg.desktop.display_manager() == Some("sddm") {
+            if !self.exists("/etc/sv/sddm") || !self.exists("/etc/sv/wired-sddm") {
+                return Err("sddm's service is missing (sddm or wired-base not installed)".into());
+            }
+            let link = format!("{TARGET}/etc/runit/runsvdir/default/sddm");
+            let _ = fs::remove_file(&link);
+            self.log("  enable service sddm (/etc/sv/wired-sddm: starts once elogind is up)");
+            symlink("/etc/sv/wired-sddm", &link).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
