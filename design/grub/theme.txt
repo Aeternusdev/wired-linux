@@ -1,0 +1,49 @@
+title-text: ""
+desktop-color: "#141210"
+terminal-box: "terminal_*.png"
+
++ label {
+    left = 48
+    top = 40
+    width = 400
+    height = 20
+    text = "WIRED LINUX"
+    color = "#8C857A"
+}
+
++ boot_menu {
+    left = 48
+    top = 112
+    width = 760
+    height = 70%
+    item_color = "#BDB6A8"
+    selected_item_color = "#E9E4D8"
+    item_height = 22
+    item_spacing = 6
+    item_padding = 14
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    selected_item_pixmap_style = "select_*.png"
+    scrollbar = false
+}
+
++ label {
+    left = 48
+    top = 100%-48
+    width = 600
+    height = 20
+    text = "up/down select   enter boot   e edit   c console"
+    color = "#8C857A"
+}
+
++ label {
+    id = "__timeout__"
+    left = 100%-120
+    top = 100%-48
+    width = 72
+    height = 20
+    align = "right"
+    text = "%d"
+    color = "#8C857A"
+}

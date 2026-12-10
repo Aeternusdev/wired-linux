@@ -1,0 +1,18 @@
+:root {
+  --ink: #141210;
+  --surface: #221F1B;
+  --line: #3A352F;
+  --muted: #8C857A;
+  --muted-light: #5C564E;
+  --paper: #E9E4D8;
+  --accent: #D7261E;
+  --accent-text: #E5483F;
+  --warn: #E0A23B;
+  --ok: #6F8F5E;
+  --data-root: #4A6A8A;
+  --data-swap: #C8742E;
+  --data-home: #7A5638;
+  --data-efi: #6F767B;
+  --data-other: #6E5A7E;
+  --data-extra: #5F8A86;
+}
