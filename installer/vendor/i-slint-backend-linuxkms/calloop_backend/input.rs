@@ -129,6 +129,7 @@ pub struct LibInputHandler<'a> {
     last_touch_positions: [(i32, Option<LogicalPosition>); 5],
     window: &'a RefCell<Option<Rc<FullscreenWindowAdapter>>>,
     keystate: Option<xkb::State>,
+    compose: Option<Option<xkb::compose::State>>,
     libinput_event_hook: &'a Option<Box<dyn Fn(&::input::Event) -> bool>>,
     input_timestamp_offset: Option<i64>,
 }
@@ -152,6 +153,7 @@ impl<'a> LibInputHandler<'a> {
             last_touch_positions: Default::default(),
             window,
             keystate: Default::default(),
+            compose: None,
             libinput_event_hook,
             input_timestamp_offset: None,
         };
@@ -426,6 +428,41 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
 
                     let sym = xkb_key_state.key_get_one_sym(key_code);
 
+                    let compose = self.compose.get_or_insert_with(|| {
+                        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+                        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+                            .iter()
+                            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+                            .filter(|v| v.to_ascii_uppercase().contains("UTF-8"))
+                            .unwrap_or_else(|| "C.UTF-8".into());
+                        xkb::compose::Table::new_from_locale(
+                            &context,
+                            std::ffi::OsStr::new(&locale),
+                            xkb::compose::COMPILE_NO_FLAGS,
+                        )
+                        .ok()
+                        .map(|table| xkb::compose::State::new(&table, xkb::compose::STATE_NO_FLAGS))
+                    });
+                    let mut composed: Option<Option<SharedString>> = None;
+                    if state == KeyState::Pressed {
+                        if let Some(compose) = compose.as_mut() {
+                            if compose.feed(sym) == xkb::compose::FeedResult::Accepted {
+                                composed = match compose.status() {
+                                    xkb::compose::Status::Composing => Some(None),
+                                    xkb::compose::Status::Composed => {
+                                        let text = compose.utf8().map(SharedString::from);
+                                        compose.reset();
+                                        Some(text)
+                                    }
+                                    xkb::compose::Status::Cancelled => {
+                                        compose.reset();
+                                        Some(None)
+                                    }
+                                    xkb::compose::Status::Nothing => None,
+                                };
+                            }
+                        }
+                    }
                     xkb_key_state.update_key(
                         key_code,
                         match state {
@@ -459,7 +496,16 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
                         }
                     }
 
-                    if let Some(text) = map_key_sym(sym) {
+                    if let Some(text) = composed {
+                        if let Some(text) = text {
+                            window
+                                .dispatch_event_with_result(WindowEvent::KeyPressed { text: text.clone() })
+                                .map_err(Self::Error::other)?;
+                            window
+                                .dispatch_event_with_result(WindowEvent::KeyReleased { text })
+                                .map_err(Self::Error::other)?;
+                        }
+                    } else if let Some(text) = map_key_sym(sym) {
                         let event = match state {
                             KeyState::Pressed => WindowEvent::KeyPressed { text },
                             KeyState::Released => WindowEvent::KeyReleased { text },

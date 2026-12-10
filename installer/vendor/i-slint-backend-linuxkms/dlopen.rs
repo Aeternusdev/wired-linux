@@ -213,6 +213,32 @@ library!(xkbcommon, "libxkbcommon.so.0", xkbcommon::xkb::ffi, {
     ) -> xkb_state_component;
 });
 
+#[cfg(feature = "libinput")]
+library!(xkbcommon_compose, "libxkbcommon.so.0", xkbcommon::xkb::ffi::compose, {
+    fn xkb_compose_table_new_from_locale(
+        context: *mut xkbcommon::xkb::ffi::xkb_context,
+        locale: *const c_char,
+        flags: xkb_compose_compile_flags,
+    ) -> *mut xkb_compose_table;
+    fn xkb_compose_table_unref(table: *mut xkb_compose_table);
+    fn xkb_compose_state_new(
+        table: *mut xkb_compose_table,
+        flags: xkb_compose_state_flags,
+    ) -> *mut xkb_compose_state;
+    fn xkb_compose_state_unref(state: *mut xkb_compose_state);
+    fn xkb_compose_state_feed(
+        state: *mut xkb_compose_state,
+        keysym: xkbcommon::xkb::ffi::xkb_keysym_t,
+    ) -> xkb_compose_feed_result;
+    fn xkb_compose_state_reset(state: *mut xkb_compose_state);
+    fn xkb_compose_state_get_status(state: *mut xkb_compose_state) -> xkb_compose_status;
+    fn xkb_compose_state_get_utf8(
+        state: *mut xkb_compose_state,
+        buffer: *mut c_char,
+        size: usize,
+    ) -> c_int;
+});
+
 #[cfg(feature = "gbm")]
 library!(gbm, "libgbm.so.1", gbm_sys, {
     fn gbm_bo_create(

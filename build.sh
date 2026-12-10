@@ -275,7 +275,7 @@ fi
 # against Void's keys) and unpacked here; the rootfs step copies the programs it needs and their
 # libraries. Change the list and the next build fetches again.
 VOID_MIRROR=${VOID_MIRROR:-https://repo-fastly.voidlinux.org/current}
-LIVE_VOID_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses-base eudev libinput libxkbcommon xkeyboard-config fontconfig dejavu-fonts-ttf terminus-font"
+LIVE_VOID_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses-base eudev libinput libxkbcommon xkeyboard-config fontconfig dejavu-fonts-ttf terminus-font libX11"
 LIVE_VOID="$CACHE/live-void"
 if [ "$(cat "$LIVE_VOID/.pkgs" 2>/dev/null)" != "$LIVE_VOID_PKGS" ]; then
     log "Fetching Void packages for the live system: $LIVE_VOID_PKGS"
@@ -608,6 +608,10 @@ unzip -joq "$OVERPASS" -d "$R/usr/share/fonts/overpass" \
     Overpass-3.0.5/webfonts/overpass-mono-webfont/overpass-mono-semibold.ttf \
     Overpass-3.0.5/LICENSE.md
 cp -a "$LV/usr/share/xkeyboard-config-2" "$R/usr/share/"
+mkdir -p "$R/usr/share/X11/locale/en_US.UTF-8"
+for f in compose.dir locale.alias locale.dir en_US.UTF-8/Compose; do
+    install -m644 "$LV/usr/share/X11/locale/$f" "$R/usr/share/X11/locale/$f"
+done
 ln -sfn /usr/share/xkeyboard-config-2 "$R/usr/share/X11/xkb"
 cp -a "$LV/usr/share/libinput" "$R/usr/share/"
 cp -a "$LV/etc/fonts" "$R/etc/"

@@ -183,6 +183,7 @@ impl Backend {
             crate::dlopen::libudev::load()?;
             crate::dlopen::libinput::load()?;
             crate::dlopen::xkbcommon::load()?;
+            crate::dlopen::xkbcommon_compose::load()?;
         }
 
         let (user_event_sender, user_event_receiver) = calloop::channel::channel();
