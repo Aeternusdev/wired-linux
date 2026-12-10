@@ -96,6 +96,25 @@ No new features: what's left is the page, the look and the promises.
 - Wired has been installed and used on at least one laptop and one non-AMD machine;
 - a bad update can be undone from the boot menu (kernel or snapshot), without the ISO.
 
-## After 1.0
+## 1.1 — `w` on its own
 
+`w` stops being a pacman-style wrapper around the `xbps-*` commands and becomes Wired's package
+manager, built on libxbps (the library behind those commands). Same packages, repositories and
+package database as Void, so nothing changes for installed systems; the `xbps-*` commands stay
+installed as the way out if `w` itself breaks. Still *Weird*: nothing about compatibility changes.
+
+- [ ] `xbps-sys`: Rust bindings to the static libxbps that `build.sh` already builds
+- [ ] Read-only commands first (`-Q`, `-Ss`, `-Si`), then `-S`, `-R` and `-Syu`; commands not
+      ported yet keep running the `xbps-*` commands
+- [ ] Wired's own transaction screen: what changes, download and unpack progress, errors that say
+      what went wrong and how to fix it
+- [ ] A snapshot before every transaction on Btrfs, named after it and bootable from Limine
+      (builds on 0.10)
+- [ ] Transaction hooks: `wired-kernel update` once at the end when `linux-wired` changes, notices
+      shown before confirming
+- [ ] Tests: update a system installed from the previous ISO with the new `w`; break an update on
+      purpose and boot the snapshot taken before it
+- [ ] Later: the installer moves from `xbps-install` to the same code
+
+## After 1.0
 - [ ] Hibernation (resume from a swap file or partition; not with zram, the default)
