@@ -18,14 +18,18 @@
 #
 # The serial console of each VM is shown live (│ lines); SHOW=1 also opens the VM's screen.
 # Env: OVMF=/usr/share/ovmf/OVMF.fd INSTALL_TIMEOUT=3600 BOOT_TIMEOUT=600 (seconds)
-#      MIRROR=https://repo-fastly.voidlinux.org/current
+#      MIRROR=<url>: unset, the VMs use https://repo-fastly.voidlinux.org/current through a local
+#      cache (test/xbps-cache.py, in cache/xbps/): a package is downloaded once, again only when it
+#      changes, and its old versions are deleted; NOCACHE=1 goes to the mirror directly
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
 OVMF=${OVMF:-/usr/share/ovmf/OVMF.fd}
 INSTALL_TIMEOUT=${INSTALL_TIMEOUT:-3600}
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-600}
-MIRROR=${MIRROR:-https://repo-fastly.voidlinux.org/current}
+UPSTREAM=https://repo-fastly.voidlinux.org
+MIRROR=${MIRROR:-}
+[ -n "$MIRROR" ] || [ -z "${NOCACHE:-}" ] || MIRROR=$UPSTREAM/current
 PASSPHRASE=wired-test-luks
 
 log() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
@@ -35,8 +39,8 @@ case "${1:-}" in -h|--help) sed -n '2,/^set -euo/{/^set -euo/d; s/^# \{0,1\}//; 
 
 # QEMU in the background, its serial port through a pair of pipes: everything it prints goes
 # to SERIAL (shown live), and ANSWER is typed in when a passphrase prompt shows up.
-qpid= cpid=
-trap '[ -n "$qpid" ] && kill "$qpid" 2>/dev/null; [ -n "$cpid" ] && kill "$cpid" 2>/dev/null; true' EXIT
+qpid= cpid= xpid=
+trap '[ -n "$qpid" ] && kill "$qpid" 2>/dev/null; [ -n "$cpid" ] && kill "$cpid" 2>/dev/null; [ -n "$xpid" ] && kill "$xpid" 2>/dev/null; true' EXIT
 trap 'exit 130' INT TERM
 vm() { # vm TIMEOUT SERIAL ANSWER QEMU-ARGS...
     local timeout=$1 serial=$2 answer=$3; shift 3
@@ -204,6 +208,20 @@ case "${1:-uefi}" in
     *) die "usage: test/run.sh [uefi|bios] [desktop] [options] | disks | nonet | all  (see --help)" ;;
 esac
 
+if [ -z "$MIRROR" ]; then
+    mkdir -p test/logs
+    rm -f test/logs/xbps-cache.port
+    python3 test/xbps-cache.py "$UPSTREAM" cache/xbps > test/logs/xbps-cache.port 2> test/logs/xbps-cache.log &
+    xpid=$!
+    for _ in $(seq 50); do
+        [ -s test/logs/xbps-cache.port ] && break
+        sleep 0.1
+    done
+    [ -s test/logs/xbps-cache.port ] || die "the package cache didn't start (test/logs/xbps-cache.log)"
+    MIRROR="http://10.0.2.2:$(cat test/logs/xbps-cache.port)/current"
+    log "packages through the local cache in cache/xbps/ ($MIRROR for the VMs)"
+fi
+
 passed=0 failed=()
 for c in "${cases[@]}"; do
     if [ "$c" = nonet ]; then
@@ -214,5 +232,11 @@ for c in "${cases[@]}"; do
     if one $c; then passed=$((passed + 1)); else failed+=("$c"); fi
 done
 echo
+if [ -n "$xpid" ]; then
+    kill "$xpid" 2>/dev/null
+    wait "$xpid" 2>/dev/null || true
+    xpid=
+    log "package cache: $(tail -n 1 test/logs/xbps-cache.log)"
+fi
 log "$passed/${#cases[@]} passed${failed:+ — failed: ${failed[*]}}"
 [ ${#failed[@]} -eq 0 ]
