@@ -35,7 +35,7 @@ graphical installer, a text installer and a set of tools to install by hand.
 | ![Encryption and snapshots](docs/screenshots/installer-security.png) | ![Install finished](docs/screenshots/installer-done.png) |
 | Security: LUKS2 encryption and Btrfs snapshots | Done in about five minutes |
 
-![GNOME on Wired Linux 0.9.2, with fetch in a terminal](docs/screenshots/gnome-fetch.png)
+![GNOME on Wired Linux, with fetch in a terminal](docs/screenshots/gnome-fetch.png)
 
 <sub>Wired Linux 0.9.2 in QEMU, installed with the graphical installer.</sub>
 
