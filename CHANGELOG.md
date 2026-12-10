@@ -3,8 +3,27 @@
 Release notes for every Wired Linux version, newest first. `./build.sh release` publishes the
 section of the version being released next to its ISO, so write it before releasing.
 
-## Unreleased
+## 1.0rc1
 
+The release candidate for 1.0: Wired gets its own look, from the boot menu to the desktop. 1.0
+follows once the exit criteria in the roadmap are met; systems on 1.0rc1 update to it with `w -Syu`.
+
+- **New look**, the same everywhere: a warm black and paper palette with one red accent, the
+  Overpass and Terminus fonts, and a new W mark. Design tokens in `design/` generate the colours
+  for the installers, the console, the boot menus and the wallpapers.
+- **Graphical installer** redrawn on the new palette: a step list instead of the wire, no
+  animations besides a short fade, a plain progress bar, and erasing a disk asks you to type its
+  name.
+- **Text installer** matches it: numbered steps, the new mark on the welcome screen, partition
+  colours from the palette, and the same typed confirmation before erasing.
+- **Boot menus**: the ISO's GRUB has a theme and short labels; Limine on installed systems uses
+  the palette, the Terminus font and labels like `current`, `previous` and `rescue`.
+- **Console**: the live system and installed systems load Terminus and the palette on every tty;
+  the login banner, the shell prompt and `fetch` were redrawn.
+- **Wallpapers**: `wired-wall` draws the mark on a light or dark field. Every desktop starts on it
+  (GNOME follows its light or dark style), and the GNOME login screen shows the mark.
+- The live system ships Overpass and Terminus instead of M+ 1p.
+- `CREDITS.md` lists the software and fonts Wired builds on, with their licenses.
 - The installer waits for udev to finish with the new partitions before formatting them, and
   retries once if one disappears: the first install could stop with `mkdosfs: can't open
   '/dev/vda2'`.
