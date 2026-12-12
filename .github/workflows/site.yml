@@ -57,5 +57,15 @@ jobs:
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "No CLOUDFLARE_API_TOKEN: built, not published"; exit 0
           fi
+          project="${{ vars.PAGES_PROJECT || 'wired-site' }}"
+          # wrangler won't create a missing project when it isn't interactive: create it here
+          status=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$project")
+          if [ "$status" = 404 ]; then
+            echo "Creating the Pages project $project"
+            npx --yes wrangler@4 pages project create "$project" --production-branch main
+          elif [ "$status" != 200 ]; then
+            echo "Cloudflare API answered $status when looking up the project $project"; exit 1
+          fi
           npx --yes wrangler@4 pages deploy out/site \
-            --project-name "${{ vars.PAGES_PROJECT || 'wired-site' }}" --branch main --commit-dirty=true
+            --project-name "$project" --branch main --commit-dirty=true
