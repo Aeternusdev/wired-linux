@@ -1,40 +1,20 @@
 #!/usr/bin/env bash
-# Wired Linux — build a bootable live ISO (BIOS + UEFI)
+# Builds the Wired live ISO (BIOS + UEFI) and the linux-wired / wired-base packages.
 #
-#   kernel  : Linux stable (Greg Kroah-Hartman's tree, the newest 7.3.y by default), compiled
-#             from source (x86_64_defconfig + kernel/wired.config; boot essentials built
-#             in, GPU and HID input as modules), packaged as linux-wired
-#   packages: linux-wired + wired-base (w, fetch, wired-kernel) -> out/repo/x86_64/,
-#             also shipped in the ISO for wired-install
-#   firmware: amdgpu blobs + what the Wi-Fi drivers declare, from linux-firmware, zstd-compressed
-#   userland: BusyBox (static) + a few Void programs with their glibc (Wi-Fi, cryptsetup,
-#             Btrfs, util-linux's disk tools), cached in cache/live-void
-#   init    : BusyBox init + overlay/etc/init.d/rcS
-#   boot    : GRUB via grub-mkrescue (hybrid ISO: works as CD or USB stick)
-#   install : wired-install-gui (Rust + Slint, on the DRM display) or wired-install (Rust TUI),
-#             installer/ -> GPT + ext4 + Limine,
-#             Void Linux base system via a static xbps, w (pacman-style xbps)
+# Host deps (Debian/Ubuntu): see "Building from source" in README.md, plus Rust.
 #
-# Requirements (Ubuntu/Zorin/Debian):
-#   sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
-#                    xorriso grub-pc-bin grub-efi-amd64-bin grub-common mtools \
-#                    busybox-static cpio fakeroot kbd console-data tzdata \
-#                    cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev \
-#                    ca-certificates zstd
-#   + Rust (https://rustup.rs)
+#   ./build.sh                build -> out/wired-linux-<version>.iso
+#   ./build.sh run            build, then boot in QEMU
+#   ./build.sh publish        copy packages to $REPO_DIR/x86_64 (~/wired/repo), run $PUBLISH_SCRIPT
+#                             (~/wired/publish-repo.sh) to sign and upload
+#   ./build.sh release        upload the ISO with signed SHA256SUMS, notes and latest.json to R2, tag
 #
-# Usage: ./build.sh          -> out/wired-linux-<version>.iso
-#        ./build.sh run      -> build, then boot it in QEMU
-#        KERNEL=7.4 ./build.sh      (a series: its newest stable release; or exact: 7.3.5)
-#        KERNEL_REV=2 ./build.sh    (one-off linux-wired revision; the usual place for it is
-#                                    kernel/revisions: bump it when only the config changed)
-#        LINUX_FIRMWARE=20261110 ./build.sh   (a linux-firmware tag; default: latest)
-#        BASE_REV=2 ./build.sh      (one-off wired-base revision; usual place: packages/wired-base/revisions)
-#        VOID_MIRROR=https://repo-de.voidlinux.org/current ./build.sh   (for the live system's Void programs)
-#        ./build.sh publish  -> copy the built packages to $REPO_DIR/x86_64 (~/wired/repo) and
-#                               run $PUBLISH_SCRIPT (~/wired/publish-repo.sh): sign + upload
-#        ./build.sh release  -> the built ISO for download: signed SHA256SUMS, notes from
-#                               CHANGELOG.md, latest.json -> r2:wired-repo/iso/<version>/, git tag
+# Env:
+#   KERNEL=7.4 | 7.3.5        series (newest point release) or exact version; default 7.3
+#   KERNEL_REV=2              one-off linux-wired revision (normally kernel/revisions)
+#   BASE_REV=2                one-off wired-base revision (normally packages/wired-base/revisions)
+#   LINUX_FIRMWARE=20261110   linux-firmware tag; default latest
+#   VOID_MIRROR=...           mirror for the live system's Void packages
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"

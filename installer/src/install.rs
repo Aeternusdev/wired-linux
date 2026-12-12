@@ -1,9 +1,7 @@
-//! The actual installation, run on a worker thread. Progress goes back to the UI
-//! through a channel so the TUI stays responsive.
+//! The install itself. Runs on a worker thread and sends progress to the UI over a channel.
 //!
-//! Since 0.4.0 the installed system is Void Linux (glibc) underneath: the live
-//! system's static xbps bootstraps `base-system` into /mnt, then Wired adds its
-//! own kernel, Limine, `w` and `fetch` on top.
+//! Static xbps bootstraps Void's `base-system` into /mnt, then we add linux-wired, Limine
+//! and wired-base.
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -29,9 +27,8 @@ pub const LOG_FILE: &str = "/tmp/wired-install.log";
 const SELFTEST_RUN: &str = include_str!("selftest.sh");
 const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-/// Void packages we never want (Void's kernel, the firmware meta-packages). The same file
-/// ships in wired-base, which takes it over in /usr/share/xbps.d once installed, so updates
-/// to the list reach installed systems; it has to be in place before the first xbps run.
+/// ignorepkg for Void's kernel and firmware meta-packages. wired-base owns the same file
+/// later; it has to exist before the first xbps run.
 const IGNORE_CONF: &str = include_str!("../../packages/wired-base/10-wired-ignore.conf");
 
 pub const MIRRORS: &[(&str, &str)] = &[
@@ -1248,9 +1245,7 @@ impl Installer<'_> {
         let mirror = cfg.mirror.trim_end_matches('/');
         self.write("/etc/xbps.d/00-repository-main.conf", &format!("repository={mirror}\n"))?;
         self.write("/usr/share/xbps.d/10-wired-ignore.conf", IGNORE_CONF)?;
-        // Wired's own repository, if this ISO was built with its key (repo/ in the source tree).
-        // Listed after Void's, so it adds packages but never shadows Void's own. wired-base
-        // ships the same file and takes it over.
+        // Wired repo (only if the ISO has its key). After Void's so it can't shadow anything.
         let wired_repo = fs::read_to_string("/etc/wired-repo.conf")
             .ok()
             .and_then(|s| s.lines().find_map(|l| l.strip_prefix("URL=").map(|u| u.trim().trim_matches('"').to_string())))
@@ -1371,9 +1366,7 @@ impl Installer<'_> {
         Ok(())
     }
 
-    /// The kernel as a package (linux-wired, with wired-base) from the ISO's local repository,
-    /// then the boot settings and a first wired-kernel run: kernel + initramfs on the ESP and
-    /// limine.conf. From here on, every linux-wired update does the same through its hooks.
+    /// linux-wired + wired-base from the ISO's repo, boot settings, then a first wired-kernel run.
     fn install_kernel(&self, parts: &Parts, root_uuid: &str, luks_uuid: Option<&str>) -> R {
         let cfg = self.cfg;
         // what the root filesystem needs: dracut modules, and the kernel command line (root= stays
@@ -1541,9 +1534,7 @@ impl Installer<'_> {
             fs::set_permissions(format!("{TARGET}/etc/sudoers.d/wheel"), fs::Permissions::from_mode(0o440)).ok();
         }
 
-        // Wired's own bits on top of Void: w, fetch, wired-kernel, the login fetch and the Wired
-        // version (/usr/lib/wired-release) come with wired-base and follow its updates; only
-        // what belongs to this machine is written here
+        // everything else comes from wired-base; this file is per-machine
         self.write(
             "/etc/wired-release",
             &format!(
@@ -1678,8 +1669,7 @@ impl Installer<'_> {
         Ok(())
     }
 
-    /// Services from wired-base (installed with the kernel): zram swap, Wi-Fi without
-    /// NetworkManager, and greetd from Wired's service directory (it waits for elogind).
+    /// wired-zram, wired-wifi, wired-greetd/wired-sddm.
     fn wired_services(&self) -> R {
         let cfg = self.cfg;
         if cfg.swap == Swap::Zram {
