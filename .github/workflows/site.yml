@@ -1,0 +1,61 @@
+# Builds the website (site/build.py) and publishes it to Cloudflare Pages.
+# Runs when the docs or the site change, when a release is tagged, and every day (the package
+# index follows Void's repository).
+#
+# Needs, in Settings > Secrets and variables > Actions:
+#   secrets   CLOUDFLARE_API_TOKEN   (permission: Cloudflare Pages: Edit)
+#             CLOUDFLARE_ACCOUNT_ID
+#   variables SITE_URL               the public URL, e.g. https://wired.lainiwakura.cc (optional:
+#                                    defaults to HOME_URL from overlay/etc/os-release)
+#             PAGES_PROJECT          the Pages project name (optional: defaults to wired-site)
+# Without the secrets the site is still built and kept as an artifact of the run.
+name: site
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '*.md', 'docs/**', 'design/**', 'overlay/etc/os-release', 'kernel/revisions',
+            'packages/wired-base/revisions', 'repo/**', '.github/workflows/site.yml']
+    tags: ['v*']
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: site
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the release dates come from the tags
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-markdown-it zstd
+
+      - name: Build
+        run: python3 site/build.py --url "${{ vars.SITE_URL || '' }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: out/site
+          retention-days: 7
+
+      - name: Publish to Cloudflare Pages
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "No CLOUDFLARE_API_TOKEN: built, not published"; exit 0
+          fi
+          npx --yes wrangler@4 pages deploy out/site \
+            --project-name "${{ vars.PAGES_PROJECT || 'wired-site' }}" --branch main --commit-dirty=true

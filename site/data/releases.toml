@@ -1,0 +1,30 @@
+# Facts about releases that CHANGELOG.md and the git tags don't hold.
+# date: for versions without a v<version> tag (tagged versions take the tag's date)
+# iso:  an ISO of this version is on the release server (the current one is found via latest.json)
+
+["1.0rc2"]
+iso = true
+
+["0.9.2"]
+iso = true
+
+["0.9.0"]
+date = 2026-12-05
+
+["0.8.2"]
+date = 2026-12-05
+
+["0.8.1"]
+date = 2026-12-05
+
+["0.8.0"]
+date = 2026-12-05
+
+["0.7"]
+date = 2026-12-05
+
+["0.6"]
+date = 2026-12-05
+
+["0.4"]
+date = 2026-12-04

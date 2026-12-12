@@ -652,9 +652,11 @@ section in `CHANGELOG.md`. `RELEASE_REMOTE`, `RELEASE_URL` and `PRIVKEY` overrid
 | `overlay/usr/bin/wifi` | Wi-Fi without NetworkManager (live system, and in `wired-base`) |
 | `overlay/usr/bin/wired-strap`, `wired-fstab`, `wired-chroot`, `wired-boot` | manual install tools (live system) |
 | `docs/manual-install.md` | the manual install guide |
+| `site/` | the website: `site/build.py` builds it from this repository ([site/README.md](site/README.md)) |
 | `test/run.sh` | automated install + first-boot test in QEMU |
 | `vm.sh` | test VM helper |
 | `.github/workflows/test.yml` | CI: builds the ISO and runs the tests |
+| `.github/workflows/site.yml` | CI: builds the website and publishes it to Cloudflare Pages |
 | `CHANGELOG.md` | release notes per version |
 
 ## License

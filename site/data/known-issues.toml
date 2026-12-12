@@ -1,0 +1,50 @@
+# Known issues in the current release, shown on /known-issues/. Remove an entry when the fix ships
+# (and say so in CHANGELOG.md). body and workaround are Markdown.
+
+[[issue]]
+title = "Laptops are untested"
+area = "hardware"
+since = "0.8"
+body = """
+The kernel has the drivers for backlights, batteries, hotkeys, I2C touchpads and AMD s2idle, but Wired
+hasn't been installed on a real laptop yet. Suspend, battery life and Wi-Fi on laptops are unknown.
+"""
+workaround = "If you try it, please [send a hardware report](@@/hardware/#report)."
+
+[[issue]]
+title = "No sound on laptops that need Intel SOF"
+area = "audio"
+since = "0.8"
+body = "Many recent Intel laptops route their speakers and microphones through Sound Open Firmware, which Wired's kernel doesn't support yet. HDMI/DP and USB audio still work."
+
+[[issue]]
+title = "NVIDIA's proprietary driver can't be installed"
+area = "graphics"
+since = "0.8"
+body = "NVIDIA's driver is built with DKMS, which needs kernel headers, and there is no headers package for `linux-wired` yet."
+workaround = "Use `nouveau`, the open driver that's already in the kernel. NVIDIA cards are untested on real hardware."
+
+[[issue]]
+title = "The live system uses the firmware framebuffer on Intel and NVIDIA"
+area = "installer"
+since = "0.8"
+body = "Their GPU firmware isn't on the ISO, so the live system keeps Intel and NVIDIA GPUs on `simpledrm`: the graphical installer runs at the firmware's resolution, without acceleration. Installed systems load the real driver."
+
+[[issue]]
+title = "Hibernation isn't supported"
+area = "power"
+since = "0.9.1"
+body = "Resuming from a swap file or partition isn't set up, and zram (the default swap) can't hold a hibernation image. Suspend to RAM is unaffected."
+
+[[issue]]
+title = "The installer never shrinks partitions"
+area = "installer"
+since = "0.5"
+body = "To install next to another system, the space has to be free already. The two sharing modes (free space, existing partition) also need UEFI and a GPT disk."
+workaround = "Shrink a partition first, for example with GParted from any live USB."
+
+[[issue]]
+title = "Unattended installs can only erase the whole disk"
+area = "installer"
+since = "0.9.0"
+body = "`wired-install --config` doesn't support the free-space and existing-partition modes yet."

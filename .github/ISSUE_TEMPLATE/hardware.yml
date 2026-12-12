@@ -1,0 +1,89 @@
+name: Hardware report
+description: Tell us how Wired runs on your machine, whether it works or not.
+title: "[hardware] "
+labels: [hardware]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Reports like this one are how the hardware list on the website grows.
+        Run the commands below on the installed system, or on the live ISO if installing failed.
+  - type: input
+    id: machine
+    attributes:
+      label: Machine
+      description: Make and model, or the main parts of a self-built PC.
+      placeholder: ThinkPad T480 / Ryzen 5 5600 + RX 6600
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did it go?
+      options:
+        - Everything I tried works
+        - Works, with problems (describe them below)
+        - Installs but doesn't boot
+        - Couldn't install
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Wired version
+      description: From `fetch` or `cat /etc/os-release`.
+      placeholder: 1.0rc2
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How was it installed?
+      options: [Graphical installer, Text installer, Unattended (--config), By hand]
+  - type: dropdown
+    id: desktop
+    attributes:
+      label: Desktop
+      options: [GNOME, KDE Plasma, Xfce, Sway, labwc, None]
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What did you check?
+      description: Tick what works. Leave unticked what's broken or untested, and describe it below.
+      options:
+        - label: Graphics (desktop starts at the right resolution)
+        - label: Wired network
+        - label: Wi-Fi
+        - label: Bluetooth
+        - label: Sound (speakers / headphones)
+        - label: Suspend and resume
+        - label: Touchpad, keyboard hotkeys, backlight (laptops)
+        - label: Webcam
+  - type: textarea
+    id: problems
+    attributes:
+      label: Problems
+      description: What doesn't work, and what you tried.
+  - type: textarea
+    id: fetch
+    attributes:
+      label: Output of `fetch`
+      render: text
+  - type: textarea
+    id: lspci
+    attributes:
+      label: Output of `lspci -nnk` and `lsusb`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: dmesg
+    attributes:
+      label: Output of `dmesg --level=err,warn`
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Install log (if installing failed)
+      description: /tmp/wired-install.log on the live system.
+      render: text

@@ -1,0 +1,18 @@
+# Machines Wired has been installed on. status: works | partial | broken
+# Add one per hardware report (see .github/ISSUE_TEMPLATE/hardware.yml).
+
+[[machine]]
+name = "nyx (developer's PC)"
+kind = "Desktop"
+parts = "Xeon E3-1230 V2, Radeon RX 550, SATA SSD, Realtek r8169, UEFI"
+version = "0.9.2"
+setup = "Text installer, Sway; dual boot with Zorin OS"
+status = "works"
+
+[[machine]]
+name = "QEMU/KVM (CI)"
+kind = "Virtual machine"
+parts = "virtio disk and GPU, OVMF (UEFI) and SeaBIOS"
+version = "every push"
+setup = "Every desktop, both firmwares, ext4/Btrfs, LUKS, every swap kind, Steam"
+status = "works"

@@ -54,7 +54,8 @@ Without these, Wired can't be called stable.
 - [ ] Real hardware list: the developer's PC (Xeon E3-1230 V2, Radeon RX 550, SATA SSD: text
       installer + Sway, 0.9.2 with the installer fixes), at least one laptop and one NVIDIA
       machine (waiting for hardware; also covers Wi-Fi and the laptop items above)
-- [ ] Hardware reports from users: an issue template asking for `fetch`, `lspci` and `dmesg`
+- [x] Hardware reports from users: an issue template asking for `fetch`, `lspci` and `dmesg`
+      (`.github/ISSUE_TEMPLATE/hardware.yml`, linked from the website's hardware page)
 - [ ] The full matrix green again: the Sunday run of 2026-12-06 failed on Plasma (a second
       elogind outside runit, fixed in 1.0rc2); the run of 2026-12-09 lost its runner midway
 
