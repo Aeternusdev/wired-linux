@@ -23,8 +23,7 @@ first time on it.
 
 ## Decisions
 
-### Made
-
+- **Version:** 2.0 *Girls*. 1.x can't get there with `w -Syu`, and a major bump says so.
 - **Base:** Arch's `base` meta-package, from `core`, `extra` and `multilib`. Rolling.
 - **Kernel:** still `linux-wired` (stable tree, `kernel/wired.config`), now as a PKGBUILD.
   Arch's `base` doesn't pull in a kernel, so there's nothing to block and
@@ -35,17 +34,11 @@ first time on it.
 - **`w` in 2.0:** the safety layer, snapshot and kernel integration, `w doctor`. AUR and
   Flatpak come later.
 - **Repo:** a GPG-signed pacman repo, `[wired]`.
-
-### Still open
-
-To settle before phase 3.
-
-| Question | Options | Leaning |
-| --- | --- | --- |
-| Version | 2.0 *Girls*, or ship 1.0 *Weird* on Arch | 2.0: 1.0rc2 can't get there with `w -Syu`, and a major bump says so |
-| Live system | keep the BusyBox live, or rebuild it with archiso | BusyBox for 2.0 (fewer moving parts), archiso later |
-| Network on Sway, labwc, console | `dhcpcd` (as now) or systemd-networkd | `dhcpcd` + `wpa_supplicant`, so `wifi` keeps working as is |
-| `linux-wired-headers` | in 2.0, or later | later, unless DKMS (NVIDIA, VirtualBox) is wanted for 2.0 |
+- **Live system:** the BusyBox live stays for 2.0, fewer moving parts. archiso can come later.
+- **Network** on Sway, labwc and console: systemd-networkd and systemd-resolved, with
+  `wpa_supplicant` for Wi-Fi, so `wifi` keeps working. dhcpcd goes away. The live system keeps
+  BusyBox's `udhcpc`. Full desktops keep NetworkManager.
+- **`linux-wired-headers`:** not in 2.0. It comes with AUR and DKMS support.
 
 ## From Void to Arch
 
@@ -93,7 +86,7 @@ To settle before phase 3.
 
 - [x] Branch `arch-base` off `main`, after `v1.0rc2` (the last Void build), so it starts with
       the site and the support policy
-- [ ] Settle the [open decisions](#still-open)
+- [x] Settle the open decisions (version, live system, network, headers)
 - [ ] New GPG key for packages and the repo, since pacman can't use the xbps RSA key. The
       private key goes next to the current one in `~/wired/keys`
 - [ ] Repo layout: `…/arch/x86_64/` for 2.0. The xbps repo in `…/x86_64/` stays, read-only,
@@ -158,6 +151,8 @@ New files:
 - [ ] `/usr/share/fish/vendor_conf.d/wired.fish`: the same `PATH` for fish
 - [ ] `/etc/systemd/zram-generator.conf.d/wired.conf` (depends on `zram-generator`)
 - [ ] `/etc/pacman.d/wired-mirrorlist`
+- [ ] `/usr/lib/systemd/network/80-wired-ether.network` and `80-wired-wlan.network`: DHCP on
+      any cable or wireless interface, for systemd-networkd. NetworkManager ignores them
 
 Hooks:
 
@@ -219,14 +214,17 @@ Most of the work, nearly all in `installer/src/install.rs`.
 | GNOME | `gnome-shell gdm gnome-control-center nautilus gnome-console gnome-text-editor networkmanager` |
 | KDE Plasma | `plasma-desktop sddm konsole dolphin plasma-nm networkmanager` |
 | Xfce | `xfce4 xorg-server lightdm lightdm-gtk-greeter networkmanager network-manager-applet xfce4-pulseaudio-plugin xfce4-whiskermenu-plugin pavucontrol` |
-| Sway | `sway foot wmenu greetd greetd-tuigreet dhcpcd wpa_supplicant` |
-| labwc | `labwc foot greetd greetd-tuigreet dhcpcd wpa_supplicant` |
-| None | `dhcpcd wpa_supplicant` |
+| Sway | `sway foot wmenu greetd greetd-tuigreet wpa_supplicant` |
+| labwc | `labwc foot greetd greetd-tuigreet wpa_supplicant` |
+| None | `wpa_supplicant` |
 
 ### Services
 
 - [ ] Enable with `systemctl --root=/mnt enable`: the display manager, `NetworkManager` or
-      `dhcpcd`, `bluetooth`, `wired-wifi` when needed, `wired-setup`
+      `systemd-networkd` + `systemd-resolved`, `bluetooth`, `wired-wifi` when needed,
+      `wired-setup`
+- [ ] Without NetworkManager, link `/etc/resolv.conf` to
+      `/run/systemd/resolve/stub-resolv.conf`
 - [ ] Delete `enable_service`'s runit links, the elogind code and the greetd/sddm wrapper logic
 - [ ] Self-test as a oneshot unit; `sv status` checks become `systemctl is-active`
 
@@ -246,6 +244,7 @@ Most of the work, nearly all in `installer/src/install.rs`.
 
 - [ ] `install.conf` keys stay the same; only `mirror`'s default changes
 - [ ] Error messages ("is it a Void Linux (glibc) repository?" and so on)
+- [ ] The review screen in `guided.rs` says "dhcpcd + wifi"; make it "systemd-networkd + wifi"
 
 ## Phase 4 — `w` on Arch
 
