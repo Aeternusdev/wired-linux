@@ -328,11 +328,6 @@ clash with pacman's flags.
 - [ ] `fetch`: package count from `pacman -Qq`, drop the xbps branch
 - [ ] `./build.sh release` publishes to both remotes
 
-## Phase 9 — nyx
-
-- [ ] Back up `/home` and anything in `/etc` worth keeping
-- [ ] Reinstall into the same 40 GiB partition ("use an existing partition"), shared ESP
-- [ ] Check that Limine still lists Zorin and macOS (OpenCore)
 
 ## Ready for 2.0 when
 

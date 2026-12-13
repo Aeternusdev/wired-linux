@@ -1,5 +1,11 @@
 # Wired Linux roadmap
 
+> [!CAUTION]
+> Most of the things here only report Wired 1.x versions
+> It WILL be rewritten in the very near future, so expect A LOT of changes
+> to it (if i don't get lazy, that is)
+
+
 1.0 is mostly about updates, recovery and unattended testing, not new features.
 
 ## Done
@@ -105,5 +111,5 @@ Yeah so, I lied about it. I'm sorry.
 snapshots and `w` stay. Getting there from 1.x means reinstalling. Work happens on the
 `arch-base` branch, and so does the [plan](https://github.com/Aeternusdev/wired-linux/blob/arch-base/docs/arch-migration.md), phase by phase.
 
-## After 1.0
-- [ ] Hibernation (swap file or partition; not with zram)
+## After 2.0
+I don't even know anymore dude
