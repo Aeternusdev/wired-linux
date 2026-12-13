@@ -25,7 +25,8 @@ first time on it.
 
 - **Version:** 2.0 *Girls*. 1.x can't get there with `w -Syu`, and a major bump says so.
 - **Base:** Arch's `base` meta-package, from `core`, `extra` and `multilib`. Rolling.
-- **Kernel:** still `linux-wired` (stable tree, `kernel/wired.config`), now as a PKGBUILD.
+- **Kernel:** still `linux-wired` (Linus Torvalds' tree, tag 7.3, `kernel/wired.config`), now as
+  a PKGBUILD.
   Arch's `base` doesn't pull in a kernel, so there's nothing to block and
   `10-wired-ignore.conf` goes away.
 - **Initramfs:** dracut, which is in `extra`, so `wired-kernel` barely changes.
