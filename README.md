@@ -15,6 +15,11 @@
 
 ---
 
+> [!CAUTION]
+> This is `arch-base`, where 2.0 (*Girls*) is being moved to Arch Linux. Nothing here is
+> finished, and the rest of this README still describes 1.x on Void until each part is ported.
+> The plan is in [docs/arch-migration.md](docs/arch-migration.md); the release is on `main`.
+
 Wired is Void Linux's `base-system`, runit and xbps with its own kernel (`linux-wired`, built
 from the stable tree with a custom config) and its own installers. It ships as a hybrid ISO
 for BIOS and UEFI.
