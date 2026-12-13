@@ -33,7 +33,7 @@ first time on it.
 - **`w` stays** as Wired's layer over pacman. See [phase 4](#phase-4--w-on-arch).
 - **`w` in 2.0:** the safety layer, snapshot and kernel integration, `w doctor`. AUR and
   Flatpak come later.
-- **Repo:** a GPG-signed pacman repo, `[wired]`.
+- **Repo:** a GPG-signed pacman repo, `[wired]`. R2 only for now (the friend's server later).
 - **Live system:** the BusyBox live stays for 2.0, fewer moving parts. archiso can come later.
 - **Network** on Sway, labwc and console: systemd-networkd and systemd-resolved, with
   `wpa_supplicant` for Wi-Fi, so `wifi` keeps working. dhcpcd goes away. The live system keeps
