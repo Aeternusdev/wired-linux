@@ -158,12 +158,13 @@ Hooks (in `packages/wired-base/hooks/`):
 
 - [x] `50-wired-snapshot.hook` (PreTransaction, any Install/Upgrade/Remove): snapshot `/` on
       Btrfs, so a plain `pacman -Syu` is covered too
-- [ ] The two kernel hooks above
+- [x] The two kernel hooks above (`wired-kernel-hook` saves the running and newest kernels
+      before an upgrade and puts them back after it)
 - [x] `95-wired-os-release.hook` (PostTransaction on `filesystem`): put Wired's os-release back
 
 Units:
 
-- [ ] `wired-setup.service` (palette, issue)
+- [x] `wired-setup.service` (palette, issue)
 - [ ] `wired-wifi.service`
 - [ ] The self-test
 

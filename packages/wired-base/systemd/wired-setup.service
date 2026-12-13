@@ -1,0 +1,11 @@
+[Unit]
+Description=Wired Linux console palette and issue
+Before=getty-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/wired-setup
+
+[Install]
+WantedBy=multi-user.target

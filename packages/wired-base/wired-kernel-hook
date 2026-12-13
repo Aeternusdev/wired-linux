@@ -1,0 +1,66 @@
+#!/bin/sh
+set -eu
+
+MODDIR=/usr/lib/modules
+SAVE="$MODDIR/.wired-save"
+
+msg() { printf '\033[1;35m>>\033[0m %s\n' "$*"; }
+
+kernels() {
+    for d in "$MODDIR"/*/; do
+        if [ -f "${d}vmlinuz" ]; then
+            basename "$d"
+        fi
+    done | sort -rV
+}
+
+save() {
+    running=$(uname -r)
+    newest=$(kernels | head -n 1)
+    list=
+    if [ -d "$MODDIR/$running" ]; then
+        list=$running
+    fi
+    if [ -n "$newest" ] && [ "$newest" != "$running" ]; then
+        list="$list $newest"
+    fi
+    if [ -z "$list" ]; then
+        return 0
+    fi
+    mkdir -p "$SAVE"
+    for k in $list; do
+        if [ ! -d "$SAVE/$k" ]; then
+            msg "saving kernel $k"
+            cp -al "$MODDIR/$k" "$SAVE/$k"
+        fi
+    done
+}
+
+restore() {
+    if [ -d "$SAVE" ]; then
+        for d in "$SAVE"/*/; do
+            if [ ! -d "$d" ]; then
+                continue
+            fi
+            k=$(basename "$d")
+            if [ -e "$MODDIR/$k" ]; then
+                msg "kernel $k is installed again, dropping the saved copy"
+            else
+                mv "$SAVE/$k" "$MODDIR/$k"
+                msg "keeping kernel $k for the boot menu"
+            fi
+        done
+        rmdir "$SAVE" 2>/dev/null || true
+    fi
+    if command -v wired-kernel >/dev/null 2>&1; then
+        if ! wired-kernel update; then
+            msg "wired-kernel failed: run it again after fixing the error above"
+        fi
+    fi
+}
+
+case "${1:-}" in
+    save) save ;;
+    restore) restore ;;
+    *) echo "usage: ${0##*/} save|restore" >&2; exit 1 ;;
+esac

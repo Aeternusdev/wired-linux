@@ -231,6 +231,9 @@ update() {
     done
     for k in $all; do
         contains "$k" $keep && continue
+        if command -v pacman >/dev/null 2>&1 && pacman -Qqo "$MODDIR/$k/vmlinuz" >/dev/null 2>&1; then
+            continue
+        fi
         if command -v xbps-query >/dev/null && [ -n "$(xbps-query -o "$MODDIR/$k/vmlinuz" 2>/dev/null)" ]; then
             continue
         fi

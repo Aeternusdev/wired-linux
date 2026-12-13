@@ -1,0 +1,9 @@
+[Trigger]
+Type = Package
+Operation = Upgrade
+Target = linux-wired
+
+[Action]
+Description = Saving the running and newest kernels...
+When = PreTransaction
+Exec = /usr/bin/wired-kernel-hook save
