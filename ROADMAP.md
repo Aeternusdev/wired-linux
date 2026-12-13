@@ -81,21 +81,23 @@
 - installed and used on at least one laptop and one non-AMD machine
 - a bad update can be undone from the boot menu (kernel or snapshot) without the ISO
 
-## 1.1 — `w` on its own
+## ~~1.1 — `w` on its own~~
 
-Rewrite `w` on top of libxbps instead of wrapping the `xbps-*` commands. Same packages, repos and
+~~Rewrite `w` on top of libxbps instead of wrapping the `xbps-*` commands. Same packages, repos and
 database, so nothing changes on installed systems, and the `xbps-*` tools stay around in case `w`
-breaks.
+breaks.~~
 
-- [ ] `xbps-sys`: Rust bindings to the static libxbps `build.sh` already builds
-- [ ] Port read-only commands first (`-Q`, `-Ss`, `-Si`), then `-S`, `-R`, `-Syu`; unported ones
-      keep calling `xbps-*`
-- [ ] Own transaction screen: what changes, progress, useful errors
-- [ ] Btrfs snapshot before every transaction, bootable from Limine (needs 0.10)
-- [ ] Hooks: run `wired-kernel update` once when `linux-wired` changes, show notices before confirming
-- [ ] Tests: upgrade an install from the previous ISO with the new `w`; break an update and boot
-      the snapshot
-- [ ] Later: installer uses the same code instead of `xbps-install`
+- [ ] ~~`xbps-sys`: Rust bindings to the static libxbps `build.sh` already builds~~
+- [ ] ~~Port read-only commands first (`-Q`, `-Ss`, `-Si`), then `-S`, `-R`, `-Syu`; unported ones
+      keep calling `xbps-*`~~
+- [ ] ~~Own transaction screen: what changes, progress, useful errors~~
+- [ ] ~~Btrfs snapshot before every transaction, bootable from Limine (needs 0.10)~~
+- [ ] ~~Hooks: run `wired-kernel update` once when `linux-wired` changes, show notices before confirming~~
+- [ ] ~~Tests: upgrade an install from the previous ISO with the new `w`; break an update and boot
+      the snapshot~~
+- [ ] ~~Later: installer uses the same code instead of `xbps-install`~~
+
+Yeah so, I lied about it. I'm sorry.
 
 ## 2.0 — Arch Linux base
 
