@@ -1,0 +1,38 @@
+pkgbase=linux-wired
+pkgname=linux-wired
+pkgver=7.3
+pkgrel=${KERNEL_REV:-1}
+pkgdesc="Wired Linux kernel: Linux $pkgver with Wired's config"
+arch=('x86_64')
+url="https://lainiwakura.cc/wired"
+license=('GPL-2.0-only')
+depends=('wired-base' 'dracut' 'kmod')
+makedepends=('bc' 'bison' 'cpio' 'elfutils' 'flex' 'gettext' 'openssl' 'pahole' 'perl'
+             'python' 'tar' 'xz' 'zstd')
+options=('!strip' '!debug')
+source=("https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-${pkgver}.tar.xz")
+sha256sums=('87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953')
+
+_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+_config="$_root/kernel/wired.config"
+
+prepare() {
+    cd "linux-$pkgver"
+    make x86_64_defconfig
+    scripts/kconfig/merge_config.sh -m -O . .config "$_config"
+    make olddefconfig
+}
+
+build() {
+    cd "linux-$pkgver"
+    make -j"$(nproc)" bzImage modules
+}
+
+package() {
+    cd "linux-$pkgver"
+    local kver
+    kver=$(make -s kernelrelease)
+    make modules_install INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1
+    install -Dm644 arch/x86/boot/bzImage "$pkgdir/usr/lib/modules/$kver/vmlinuz"
+    rm -f "$pkgdir/usr/lib/modules/$kver/build" "$pkgdir/usr/lib/modules/$kver/source"
+}
