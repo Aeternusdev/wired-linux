@@ -165,7 +165,9 @@ Hooks (in `packages/wired-base/hooks/`):
 Units:
 
 - [x] `wired-setup.service` (palette, issue)
-- [ ] `wired-wifi.service`
+- [x] Wi-Fi: `wpa_supplicant@.service` from Arch, enabled per interface (`wifi` links
+      `/etc/wpa_supplicant/wpa_supplicant-<iface>.conf` to the shared config). The installer
+      still has to enable it
 - [ ] The self-test
 
 ### `wired-keyring`

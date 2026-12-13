@@ -20,8 +20,9 @@ msg() { printf '\033[1;35m>>\033[0m %s\n' "$*"; }
 die() { printf 'wifi: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu/{/^set -eu/d; s/^# \{0,1\}//; p}' "$0"; }
 
-# installed systems run wpa_supplicant as the wired-wifi service; the live system runs it here
-service() { [ -d /etc/sv/wired-wifi ]; }
+# installed systems run wpa_supplicant as a service (runit's wired-wifi, or wpa_supplicant@
+# on systemd); the live system runs it here
+service() { [ -d /etc/sv/wired-wifi ] || [ -d /run/systemd/system ]; }
 
 pick_iface() {
     if [ -n "${WIFI_IFACE:-}" ]; then
@@ -52,7 +53,11 @@ start() {
     ensure_conf
     ip link set "$IFACE" up 2>/dev/null || true
     if [ ! -S "$CTRL/$IFACE" ]; then
-        if service; then
+        if [ -d /run/systemd/system ]; then
+            conf=/etc/wpa_supplicant/wpa_supplicant-$IFACE.conf
+            [ -e "$conf" ] || ln -s wpa_supplicant.conf "$conf"
+            systemctl enable --now "wpa_supplicant@$IFACE.service" >/dev/null 2>&1 || true
+        elif service; then
             [ -e /var/service/wired-wifi ] || ln -s /etc/sv/wired-wifi /var/service/
             sv restart wired-wifi >/dev/null 2>&1 || true
         else
