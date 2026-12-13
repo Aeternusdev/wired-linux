@@ -34,7 +34,7 @@ first time on it.
 - **`w` stays** as Wired's layer over pacman. See [phase 4](#phase-4--w-on-arch).
 - **`w` in 2.0:** the safety layer, snapshot and kernel integration, `w doctor`. AUR and
   Flatpak come later.
-- **Repo:** a GPG-signed pacman repo, `[wired]`. My friend's server first, R2 as fallback.
+- **Repo:** a GPG-signed pacman repo, `[wired]`.
 
 ### Still open
 
