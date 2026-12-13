@@ -15,3 +15,9 @@ design.md
 test/logs/
 /w/target/
 __pycache__/
+
+# makepkg output in the package directories
+/packages/*/src/
+/packages/*/pkg/
+*.pkg.tar.zst
+*.pkg.tar.zst.sig

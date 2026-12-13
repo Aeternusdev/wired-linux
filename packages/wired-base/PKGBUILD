@@ -1,0 +1,85 @@
+pkgname=wired-base
+_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+. "$_root/overlay/etc/os-release"
+pkgver=$VERSION_ID
+pkgrel=${BASE_REV:-$(sed -n "s/^$VERSION_ID=//p" "$_root/packages/wired-base/revisions" 2>/dev/null | tail -n 1)}
+pkgrel=${pkgrel:-1}
+_codename=$(printf '%s' "$VERSION_CODENAME" | sed 's/^./\U&/')
+_version="$VERSION_ID ($_codename)"
+_pretty="$NAME $_version"
+pkgdesc="Wired Linux base: boot menu, snapshots, Wi-Fi, console palette and system files"
+arch=('any')
+url="https://lainiwakura.cc/wired"
+license=('MIT')
+depends=('dracut' 'kmod' 'sudo' 'wpa_supplicant' 'zram-generator')
+optdepends=('fastfetch: the login greeting config'
+            'dconf: the GDM theme'
+            'networkmanager: desktops that use it')
+backup=('etc/pacman.d/wired-mirrorlist'
+        'etc/profile.d/wired.sh'
+        'etc/sudoers.d/wired'
+        'etc/systemd/zram-generator.conf.d/wired.conf'
+        'etc/xdg/fastfetch/config.jsonc'
+        'etc/xdg/autostart/wired-wallpaper-xfce.desktop'
+        'etc/dconf/db/gdm.d/10-wired'
+        'etc/dconf/profile/gdm')
+
+package() {
+    local p="$pkgdir" src="$_root/packages/wired-base"
+
+    install -Dm755 "$src/wired-kernel" "$p/usr/bin/wired-kernel"
+    install -Dm755 "$src/wired-snapshot" "$p/usr/bin/wired-snapshot"
+    install -Dm755 "$src/wired-palette" "$p/usr/bin/wired-palette"
+    install -Dm755 "$src/wired-wall" "$p/usr/bin/wired-wall"
+    install -Dm755 "$src/wired-setup" "$p/usr/bin/wired-setup"
+    install -Dm755 "$src/wired-kernel-hook" "$p/usr/bin/wired-kernel-hook"
+    install -Dm755 "$_root/overlay/usr/bin/fetch" "$p/usr/bin/fetch"
+    install -Dm755 "$_root/overlay/usr/bin/wifi" "$p/usr/bin/wifi"
+
+    install -Dm644 "$src/palette" "$p/usr/share/wired/palette"
+    install -Dm644 "$src/terminus-8x16.bin" "$p/usr/share/wired/terminus-8x16.bin"
+    install -Dm644 "$src/terminus-OFL.txt" "$p/usr/share/wired/terminus-OFL.txt"
+    install -Dm644 "$_root/design/logo/wired-mark.svg" "$p/usr/share/wired/wired-mark.svg"
+    install -Dm644 "$_root/design/logo/wired-mark-paper.svg" "$p/usr/share/wired/wired-mark-paper.svg"
+    install -Dm644 "$_root/design/logo/wired-mark-large.txt" "$p/usr/share/wired/wired-mark.txt"
+
+    install -Dm644 "$src/dracut.conf" "$p/usr/lib/dracut/dracut.conf.d/10-wired.conf"
+    install -Dm644 "$src/mirrorlist" "$p/etc/pacman.d/wired-mirrorlist"
+    install -Dm644 "$src/profile.sh" "$p/etc/profile.d/wired.sh"
+    install -Dm440 "$src/sudoers" "$p/etc/sudoers.d/wired"
+    install -Dm644 "$src/wired.fish" "$p/usr/share/fish/vendor_conf.d/wired.fish"
+    install -Dm644 "$src/zram-generator.conf" "$p/etc/systemd/zram-generator.conf.d/wired.conf"
+    install -Dm644 "$src/network/80-wired-ether.network" "$p/usr/lib/systemd/network/80-wired-ether.network"
+    install -Dm644 "$src/network/80-wired-wlan.network" "$p/usr/lib/systemd/network/80-wired-wlan.network"
+    install -Dm644 "$src/systemd/wired-setup.service" "$p/usr/lib/systemd/system/wired-setup.service"
+
+    install -Dm644 "$src/hooks/40-wired-kernel-save.hook" "$p/usr/share/libalpm/hooks/40-wired-kernel-save.hook"
+    install -Dm644 "$src/hooks/90-wired-kernel.hook" "$p/usr/share/libalpm/hooks/90-wired-kernel.hook"
+    install -Dm644 "$src/hooks/50-wired-snapshot.hook" "$p/usr/share/libalpm/hooks/50-wired-snapshot.hook"
+    install -Dm644 "$src/hooks/95-wired-os-release.hook" "$p/usr/share/libalpm/hooks/95-wired-os-release.hook"
+
+    install -Dm644 "$src/fastfetch.jsonc" "$p/etc/xdg/fastfetch/config.jsonc"
+    install -Dm644 "$src/gdm-dconf" "$p/etc/dconf/db/gdm.d/10-wired"
+    install -Dm644 "$src/gdm-dconf-profile" "$p/etc/dconf/profile/gdm"
+    install -Dm644 "$src/90_wired.gschema.override" "$p/usr/share/glib-2.0/schemas/90_wired.gschema.override"
+    install -Dm644 "$src/wired-backgrounds.xml" "$p/usr/share/gnome-background-properties/wired.xml"
+    install -Dm644 "$src/wired-wallpaper.js" "$p/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/wired-wallpaper.js"
+    install -Dm755 "$src/wired-wallpaper-xfce" "$p/usr/libexec/wired/wallpaper-xfce"
+    install -Dm644 "$src/wired-wallpaper-xfce.desktop" "$p/etc/xdg/autostart/wired-wallpaper-xfce.desktop"
+
+    mkdir -p "$p/usr/share/backgrounds/wired"
+    for v in field light; do
+        WIRED_MARK="$_root/design/logo/wired-mark.svg" \
+            sh "$src/wired-wall" 3840x2160 "$v" -o "$p/usr/share/backgrounds/wired/$v.svg" >/dev/null
+    done
+
+    install -d "$p/usr/lib/wired"
+    printf ' WIRED LINUX %s %s\n \\n  \xc2\xb7  \\l  \xc2\xb7  kernel \\r\n\n' \
+        "$VERSION_ID" "$(printf '%s' "$VERSION_CODENAME" | tr '[:lower:]' '[:upper:]')" > "$p/usr/lib/wired/issue"
+    sed -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$_pretty\"/" \
+        -e "s/^VERSION=.*/VERSION=\"$_version\"/" \
+        -e "s/^ID_LIKE=.*/ID_LIKE=arch/" \
+        "$_root/overlay/etc/os-release" > "$p/usr/lib/wired/os-release"
+    printf 'NAME="Wired Linux"\nVERSION_ID=%s\nVERSION_CODENAME=%s\nBASE="Arch Linux"\n' \
+        "$VERSION_ID" "$VERSION_CODENAME" > "$p/usr/lib/wired-release"
+}
