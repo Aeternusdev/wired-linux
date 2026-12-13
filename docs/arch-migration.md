@@ -87,7 +87,7 @@ first time on it.
 - [x] Branch `arch-base` off `main`, after `v1.0rc2` (the last Void build), so it starts with
       the site and the support policy
 - [x] Settle the open decisions (version, live system, network, headers)
-- [ ] New GPG key for packages and the repo, since pacman can't use the xbps RSA key. The
+- [x] New GPG key for packages and the repo, since pacman can't use the xbps RSA key. The
       private key goes next to the current one in `~/wired/keys`
 - [ ] Repo layout: `…/arch/x86_64/` for 2.0. The xbps repo in `…/x86_64/` stays, read-only,
       for 1.x
@@ -172,9 +172,9 @@ Units:
 
 ### `wired-keyring`
 
-- [ ] `packages/wired-keyring/`: `wired.gpg`, `wired-trusted` and `wired-revoked` in
+- [x] `packages/wired-keyring/`: `wired.gpg`, `wired-trusted` and `wired-revoked` in
       `/usr/share/pacman/keyrings/`
-- [ ] Its `.install` runs `pacman-key --populate wired`
+- [x] Its `.install` runs `pacman-key --populate wired`
 
 ### Publishing
 

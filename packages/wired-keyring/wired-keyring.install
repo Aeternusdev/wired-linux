@@ -1,0 +1,7 @@
+post_install() {
+    pacman-key --populate wired
+}
+
+post_upgrade() {
+    pacman-key --populate wired
+}
