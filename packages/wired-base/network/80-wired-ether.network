@@ -1,0 +1,14 @@
+# Wired Linux (wired-base): DHCP on any cable, for systemd-networkd (Sway, labwc, console).
+# NetworkManager doesn't read this. Override in /etc/systemd/network/.
+[Match]
+Type = ether
+Kind = !*
+
+[Network]
+DHCP = yes
+
+[DHCPv4]
+RouteMetric = 100
+
+[IPv6AcceptRA]
+RouteMetric = 100

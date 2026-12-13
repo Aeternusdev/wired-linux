@@ -1,0 +1,14 @@
+# Wired Linux (wired-base): a Btrfs snapshot of / before pacman changes anything, so plain
+# `pacman` is covered as well as `w`. Skipped when / isn't on Wired's Btrfs layout. Only the
+# newest automatic snapshots are kept (see wired-snapshot).
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = *
+
+[Action]
+Description = Taking a snapshot of / (wired-snapshot)...
+When = PreTransaction
+Exec = /bin/sh -c '/usr/bin/wired-snapshot check 2>/dev/null || exit 0; /usr/bin/wired-snapshot create --auto "before a pacman transaction"'

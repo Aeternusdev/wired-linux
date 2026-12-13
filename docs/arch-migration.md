@@ -143,23 +143,23 @@ This is the trickiest part of the move.
       xbps files
 - [ ] `wired-base.install` replaces `INSTALL` (glib schemas, dconf)
 
-New files:
+New files (written in `packages/wired-base/`, waiting for the PKGBUILD):
 
 - [ ] `/usr/bin/wired-pkg`, and `/usr/lib/wired/bin/w` pointing at it
-- [ ] `/etc/profile.d/wired.sh`: `PATH=/usr/lib/wired/bin:$PATH`, plus the `fetch` greeting
-- [ ] `/etc/sudoers.d/wired`: `secure_path` with `/usr/lib/wired/bin` first, so `sudo w` is ours
-- [ ] `/usr/share/fish/vendor_conf.d/wired.fish`: the same `PATH` for fish
-- [ ] `/etc/systemd/zram-generator.conf.d/wired.conf` (depends on `zram-generator`)
+- [x] `/etc/profile.d/wired.sh`: `PATH=/usr/lib/wired/bin:$PATH`, plus the `fetch` greeting
+- [x] `/etc/sudoers.d/wired`: `secure_path` with `/usr/lib/wired/bin` first, so `sudo w` is ours
+- [x] `/usr/share/fish/vendor_conf.d/wired.fish`: the same `PATH` for fish
+- [x] `/etc/systemd/zram-generator.conf.d/wired.conf` (depends on `zram-generator`)
 - [ ] `/etc/pacman.d/wired-mirrorlist`
-- [ ] `/usr/lib/systemd/network/80-wired-ether.network` and `80-wired-wlan.network`: DHCP on
+- [x] `/usr/lib/systemd/network/80-wired-ether.network` and `80-wired-wlan.network`: DHCP on
       any cable or wireless interface, for systemd-networkd. NetworkManager ignores them
 
-Hooks:
+Hooks (in `packages/wired-base/hooks/`):
 
-- [ ] `50-wired-snapshot.hook` (PreTransaction, any Install/Upgrade/Remove): snapshot `/` on
+- [x] `50-wired-snapshot.hook` (PreTransaction, any Install/Upgrade/Remove): snapshot `/` on
       Btrfs, so a plain `pacman -Syu` is covered too
 - [ ] The two kernel hooks above
-- [ ] `95-wired-os-release.hook` (PostTransaction on `filesystem`): put Wired's os-release back
+- [x] `95-wired-os-release.hook` (PostTransaction on `filesystem`): put Wired's os-release back
 
 Units:
 
