@@ -1,7 +1,7 @@
 # Wired Linux roadmap
 
 > [!CAUTION]
-> Most of the things here only report Wired 1.x versions
+> Most of the things here only report Wired 1.x versions.
 > It WILL be rewritten in the very near future, so expect A LOT of changes
 > to it (if i don't get lazy, that is)
 
