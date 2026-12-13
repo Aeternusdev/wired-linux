@@ -97,5 +97,11 @@ breaks.
       the snapshot
 - [ ] Later: installer uses the same code instead of `xbps-install`
 
+## 2.0 — Arch Linux base
+
+*Girls* moves from Void, runit and xbps to Arch, systemd and pacman. Kernel, installers, Limine,
+snapshots and `w` stay. Getting there from 1.x means reinstalling. The whole plan, phase by phase,
+is in [docs/arch-migration.md](docs/arch-migration.md); work happens on the `arch-base` branch.
+
 ## After 1.0
 - [ ] Hibernation (swap file or partition; not with zram)
