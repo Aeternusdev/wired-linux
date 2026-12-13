@@ -102,8 +102,8 @@ Yeah so, I lied about it. I'm sorry.
 ## 2.0 — Arch Linux base
 
 *Girls* moves from Void, runit and xbps to Arch, systemd and pacman. Kernel, installers, Limine,
-snapshots and `w` stay. Getting there from 1.x means reinstalling. The whole plan, phase by phase,
-is in [docs/arch-migration.md](docs/arch-migration.md); work happens on the `arch-base` branch.
+snapshots and `w` stay. Getting there from 1.x means reinstalling. Work happens on the
+`arch-base` branch, and so does the [plan](https://github.com/Aeternusdev/wired-linux/blob/arch-base/docs/arch-migration.md), phase by phase.
 
 ## After 1.0
 - [ ] Hibernation (swap file or partition; not with zram)

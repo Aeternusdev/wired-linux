@@ -39,8 +39,9 @@ updates. Upgrading should never require a reinstall; if a manual step is ever ne
 
 That rule lasted exactly one major version. 2.0 swaps Void for Arch, and `w -Syu` can't turn
 runit and xbps into systemd and pacman, so getting there means reinstalling. "Never" turned out
-to be a strong word. This section gets rewritten once the [migration](docs/arch-migration.md) is
-done, hopefully with a promise I can actually keep.
+to be a strong word. This section gets rewritten once the
+[migration](https://github.com/Aeternusdev/wired-linux/blob/arch-base/docs/arch-migration.md) is done, hopefully with a promise I can
+actually keep.
 
 ## What is supported
 
