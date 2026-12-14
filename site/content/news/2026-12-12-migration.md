@@ -23,5 +23,5 @@ What stays the same:
 - the look, `fetch` and `wifi`
 
 Nothing happens to your install today. The work is on the `arch-base` branch, and the
-[migration plan](https://github.com/Aeternusdev/wired-linux/blob/arch-base/docs/arch-migration.md)
+[migration plan](https://github.com/Aeternusdev/wired-linux/blob/main/docs/arch-migration.md)
 has the details, phase by phase. I'll post here again before 2.0 ships.

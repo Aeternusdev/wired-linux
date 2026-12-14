@@ -1,6 +1,7 @@
 # Moving Wired to Arch Linux
 
-Planned for **2.0 (*Girls*)**, on the `arch-base` branch. Only the branch exists so far.
+For **2.0 (*Girls*)**. The work happened on the `arch-base` branch, merged into `main` with 2.0rc1.
+1.x stays on the `1.x` branch, as legacy.
 
 Wired 1.x is Void (glibc), runit and xbps. 2.0 moves to Arch: glibc, systemd, pacman, rolling.
 Wired's own pieces stay (the kernel, the installers, Limine, snapshots, the look, later
