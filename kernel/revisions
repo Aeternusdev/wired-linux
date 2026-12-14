@@ -3,3 +3,4 @@
 # start at 1 without an entry here. KERNEL_REV=n ./build.sh overrides it for one build.
 7.3.7=4
 7.3.8=2
+7.3=2

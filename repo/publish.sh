@@ -23,7 +23,17 @@ fi
 mkdir -p "$REPO_DIR"
 for p in "$@"; do
     [ -f "$p" ] || die "not a package: $p"
-    cp -f "$p" "$REPO_DIR/"
+    # A published file never changes: the CDN in front of R2 caches packages for hours, and
+    # pacman caches them for good, so a new build under an old name reaches people as a checksum
+    # or signature error. build.sh rebuilds every package, so an unchanged version is skipped.
+    if [ -f "$REPO_DIR/${p##*/}" ]; then
+        cmp -s "$p" "$REPO_DIR/${p##*/}" ||
+            log "already published, kept: ${p##*/} (bump its revision to publish this build)"
+        continue
+    fi
+    cp "$p" "$REPO_DIR/"
+    # the signature goes with the file: the build's own, or a new one
+    [ ! -f "$p.sig" ] || cp -f "$p.sig" "$REPO_DIR/"
     p="$REPO_DIR/${p##*/}"
     if [ ! -f "$p.sig" ]; then
         log "signing ${p##*/}"

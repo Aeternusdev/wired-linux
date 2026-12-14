@@ -1,6 +1,6 @@
 pkgname=wired-keyring
 pkgver=20261213
-pkgrel=1
+pkgrel=2
 pkgdesc="Wired Linux repository signing key"
 arch=('any')
 url="https://wired.lainiwakura.cc"
