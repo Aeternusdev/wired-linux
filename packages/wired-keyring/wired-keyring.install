@@ -1,7 +1,11 @@
+# Like archlinux-keyring: only once the keyring exists. A fresh install (pacstrap,
+# wired-strap, wired-install) runs pacman-key --init and --populate itself afterwards.
 post_install() {
-    pacman-key --populate wired
+    if usr/bin/pacman-key -l >/dev/null 2>&1; then
+        usr/bin/pacman-key --populate wired
+    fi
 }
 
 post_upgrade() {
-    pacman-key --populate wired
+    post_install
 }
