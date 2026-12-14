@@ -107,7 +107,7 @@ check_firmware() {
     for dev in /sys/bus/pci/devices/*; do
         case "$(cat "$dev/class" 2>/dev/null)" in 0x03*) ;; *) continue ;; esac
         case "$(cat "$dev/vendor" 2>/dev/null)" in
-            0x1002) fw=amdgpu pkg=linux-firmware-amd ;;
+            0x1002) fw=amdgpu pkg=linux-firmware-amdgpu ;;
             0x8086) fw=i915   pkg=linux-firmware-intel ;;
             0x10de) fw=nvidia pkg=linux-firmware-nvidia ;;
             *) continue ;;

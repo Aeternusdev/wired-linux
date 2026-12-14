@@ -296,9 +296,9 @@ clash with pacman's flags.
 
 ## Phase 5 — manual install tools
 
-- [ ] `wired-strap`: pacman instead of xbps (pacstrap-style), same arguments, same firmware logic
-- [ ] `wired-chroot`, `wired-fstab`, `wired-boot`: check them, mostly unchanged
-- [ ] `docs/manual-install.md`: rewrite the package and service steps
+- [x] `wired-strap`: pacman instead of xbps (pacstrap-style), same arguments, same firmware logic
+- [x] `wired-chroot`, `wired-fstab`, `wired-boot`: check them, mostly unchanged
+- [x] `docs/manual-install.md`: rewrite the package and service steps
 
 ## Phase 6 — site
 
