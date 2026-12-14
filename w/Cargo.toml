@@ -2,7 +2,7 @@
 name = "w"
 version = "0.1.0"
 edition = "2024"
-description = "pacman-style front-end for xbps (Wired Linux)"
+description = "Wired's front-end for pacman (Wired Linux)"
 
 [dependencies]
 
