@@ -301,7 +301,8 @@ Most of the work, nearly all in `installer/src/install.rs`.
       self-test losing the serial port to a getty's vhangup
 - [ ] The desktop cases (`gnome`, `plasma`, `xfce`, `sway steam`, `labwc btrfs,luks`): 1–2 GB
       of packages each. Deferred with Phase 7
-- [ ] The graphical installer, by hand in `vm.sh`
+- [x] The graphical installer, by hand in `vm.sh`: GNOME installs and logs in. It found the
+      live system missing its xkb data (only the `X11/xkb` link was copied)
 - [ ] An old ISO's keyring: refresh `archlinux-keyring` before installing (the live system has
       gpg but no `pacman-key`)
 

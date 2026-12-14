@@ -119,8 +119,10 @@ snapshots and `w` stay. Getting there from 1.x means reinstalling. The
 - [x] `w` on pacman: no partial upgrades, keyrings first, news, snapshots, `.pacnew`, `w doctor`
 - [x] Manual install tools (`wired-strap` and the guide)
 - [x] Docs and the website describe the Arch base; version 2.0rc1
-- [ ] Desktops, Steam and the graphical installer, tried on 2.0
-- [ ] ISO signing key for 2.0, and the 2.0rc1 release
+- [x] The graphical installer with GNOME, tried on 2.0
+- [ ] KDE Plasma, Xfce, Sway, labwc, Steam and real hardware, tried on 2.0
+- [x] 2.0rc1 released
+- [ ] ISO signing key for 2.0
 - [ ] Test runs and CI on Arch (deferred: one user, who tests by hand)
 
 ## After 2.0

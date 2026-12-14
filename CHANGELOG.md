@@ -3,11 +3,6 @@
 Newest first. `./build.sh release` ships the section for the version being released, so write
 it before releasing.
 
-> [!CAUTION]
-> 2.0rc1 isn't released yet, and its notes may still change. So far it has only been tested with
-> console installs in QEMU: the desktops, Steam, the graphical installer and real hardware haven't
-> been tried on it. Remove this notice when it ships.
-
 ## 2.0rc1 (Girls)
 
 Wired moves from Void Linux to Arch Linux: systemd instead of runit, pacman instead of xbps,
@@ -40,6 +35,10 @@ and all of Arch's packages. The kernel, both installers, Limine, Btrfs snapshots
   and Wired keyrings.
 - Website: the package search covers Arch's `core`, `extra` and `multilib` and Wired's repository.
 - Building needs an Arch Linux host now (pacman, makepkg, repo-add).
+
+Tested in QEMU: console installs (UEFI and BIOS, ext4, Btrfs, LUKS, every swap kind, no network)
+and the graphical installer with GNOME. KDE Plasma, Xfce, Sway, labwc, Steam and real hardware
+haven't been tried on 2.0 yet: reports welcome.
 
 ## 1.0rc2 (Weird)
 

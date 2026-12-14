@@ -16,12 +16,12 @@
 ---
 
 > [!CAUTION]
-> This README describes 2.0rc1 (*Girls*), the first release on Arch Linux, and it isn't
-> released yet. The newest ISO you can download is 1.0rc2, on Void. Still unconfirmed:
+> 2.0rc1 (*Girls*) is the first release on Arch Linux, and a release candidate. Still
+> unconfirmed:
 >
-> - **Tested on 2.0:** in QEMU, only console installs (UEFI and BIOS, ext4 and Btrfs, LUKS, every
->   swap kind, no network). The desktops, Steam, the graphical installer and real hardware haven't
->   been tried on 2.0 yet.
+> - **Tested on 2.0:** in QEMU, console installs (UEFI and BIOS, ext4 and Btrfs, LUKS, every swap
+>   kind, no network) and the graphical installer with GNOME. KDE Plasma, Xfce, Sway, labwc, Steam
+>   and real hardware haven't been tried on 2.0 yet.
 > - **The kernel's update policy:** `linux-wired` now builds Linux 7.3 from Linus' release. Whether
 >   it follows point releases or only new mainline versions isn't settled.
 > - **ISO signing:** the release still signs `SHA256SUMS` with 1.x's RSA key. It may move to the
@@ -71,8 +71,8 @@ ships as a hybrid ISO for BIOS and UEFI.
 
 | Version | Base | Architecture | Size | Notes |
 |---|---|---|---|---|
-| 2.0rc1 | Arch Linux | x86_64 | | not released yet |
-| **[1.0rc2](https://repo.lainiwakura.cc/iso/1.0rc2/wired-linux-1.0rc2.iso)** | Void Linux | x86_64 | 225 MB | 1.0 release candidate, [release notes](CHANGELOG.md) |
+| **[2.0rc1](https://repo.lainiwakura.cc/iso/2.0rc1/wired-linux-2.0rc1.iso)** | Arch Linux | x86_64 | 270 MB | 2.0 release candidate, [release notes](CHANGELOG.md) |
+| [1.0rc2](https://repo.lainiwakura.cc/iso/1.0rc2/wired-linux-1.0rc2.iso) | Void Linux | x86_64 | 225 MB | [Release notes](CHANGELOG.md) |
 | [0.9.2](https://repo.lainiwakura.cc/iso/0.9.2/wired-linux-0.9.2.iso) | Void Linux | x86_64 | 240 MB | [Release notes](CHANGELOG.md) |
 
 [`latest.json`](https://repo.lainiwakura.cc/iso/latest.json) points at the newest release. 1.x
@@ -97,7 +97,7 @@ Major versions are named after the layers of *Serial Experiments Lain*, in order
 also on the release server):
 
 ```sh
-V=1.0rc2  # the version you downloaded
+V=2.0rc1  # the version you downloaded
 curl -O https://repo.lainiwakura.cc/iso/$V/SHA256SUMS \
      -O https://repo.lainiwakura.cc/iso/$V/SHA256SUMS.sig \
      -O https://repo.lainiwakura.cc/iso/wired.pub.pem
