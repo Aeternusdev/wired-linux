@@ -27,7 +27,9 @@ msg "pacman configuration in $root"
 mkdir -p "$root/etc/pacman.d" "$root/var/lib/pacman" "$root/var/cache/pacman/pkg"
 {
     printf '[options]\nHoldPkg = pacman glibc\nArchitecture = auto\nCheckSpace\n'
-    printf 'ParallelDownloads = 5\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n\n'
+    printf 'ParallelDownloads = 5\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n'
+    # microcode goes in the initramfs; its /boot images would only fill the EFI partition
+    printf 'NoExtract = boot/amd-ucode.img boot/intel-ucode.img\n\n'
     for repo in core extra; do
         printf '[%s]\nServer = %s/$repo/os/$arch\n\n' "$repo" "${MIRROR%/}"
     done
@@ -58,7 +60,7 @@ mnt devpts /dev/pts gid=5,mode=620
 mnt tmpfs /dev/shm mode=1777
 mnt tmpfs /run mode=0755
 
-pkgs="base dracut sudo terminus-font archlinux-keyring wired-keyring linux-wired wired-base"
+pkgs="base dracut sudo terminus-font wireless-regdb archlinux-keyring wired-keyring linux-wired wired-base"
 has_pci() {
     for d in /sys/bus/pci/devices/*; do
         [ "$(cat "$d/vendor")" = "$1" ] || continue
@@ -66,13 +68,21 @@ has_pci() {
     done
     return 1
 }
-{ has_pci 0x1002 0x03 || grep -q AuthenticAMD /proc/cpuinfo; } && pkgs="$pkgs linux-firmware-amdgpu"
-has_pci 0x8086 0x03 && pkgs="$pkgs linux-firmware-intel"
+has_usb() { grep -qx "$1" /sys/bus/usb/devices/*/idVendor 2>/dev/null; }
+# the same choices as wired-install (installer/src/hw.rs): Realtek's network firmware always,
+# the rest for the GPU and Wi-Fi this machine has, plus CPU microcode (dracut puts it in the
+# initramfs)
+pkgs="$pkgs linux-firmware-realtek"
+has_pci 0x1002 0x03 && pkgs="$pkgs linux-firmware-amdgpu"
+{ has_pci 0x8086 0x03 || has_pci 0x8086 0x028 || has_usb 8087; } && pkgs="$pkgs linux-firmware-intel"
 has_pci 0x10de 0x03 && pkgs="$pkgs linux-firmware-nvidia"
 has_pci 0x14e4 0x028 && pkgs="$pkgs linux-firmware-broadcom"
-has_pci 0x168c 0x028 && pkgs="$pkgs linux-firmware-atheros"
-has_pci 0x14c3 0x028 && pkgs="$pkgs linux-firmware-mediatek"
-has_pci 0x10ec 0x028 && pkgs="$pkgs linux-firmware-realtek"
+{ has_pci 0x168c 0x028 || has_pci 0x17cb 0x028 || has_usb 0cf3; } && pkgs="$pkgs linux-firmware-atheros"
+{ has_pci 0x14c3 0x028 || has_usb 0e8d; } && pkgs="$pkgs linux-firmware-mediatek"
+case "$(sed -n 's/^vendor_id[[:space:]]*: //p' /proc/cpuinfo | head -n 1)" in
+    AuthenticAMD) pkgs="$pkgs amd-ucode" ;;
+    GenuineIntel) pkgs="$pkgs intel-ucode" ;;
+esac
 src=$(findmnt -no SOURCE "$root" | sed 's/\[.*//')
 [ "$(findmnt -no FSTYPE "$root")" = btrfs ] && pkgs="$pkgs btrfs-progs"
 [ "$(lsblk -no TYPE "$src" 2>/dev/null | head -n 1)" = crypt ] && pkgs="$pkgs cryptsetup"
