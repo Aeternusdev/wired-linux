@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Builds the Wired live ISO (BIOS + UEFI) and the linux-wired / wired-base packages.
 #
-# Host deps (Debian/Ubuntu): see "Building from source" in README.md, plus Rust.
+# Host: Arch Linux (pacman, makepkg, repo-add). Packages: "Building from source" in README.md.
 #
 #   ./build.sh                build -> out/wired-linux-<version>.iso
 #   ./build.sh run            build, then boot in QEMU
-#   ./build.sh publish        copy packages to $REPO_DIR/x86_64 (~/wired/repo), run $PUBLISH_SCRIPT
-#                             (~/wired/publish-repo.sh) to sign and upload
+#   ./build.sh publish        sign, index and upload the packages in out/arch (repo/publish.sh)
 #   ./build.sh release        upload the ISO with signed SHA256SUMS, notes and latest.json to R2, tag
 #
 # Env:
@@ -288,7 +287,7 @@ KERNEL_REV=${KERNEL_REV:-$(sed -n "s/^$KV=//p" kernel/revisions 2>/dev/null | ta
 BASE_REV=${BASE_REV:-$(sed -n "s/^$VERSION_ID=//p" packages/wired-base/revisions 2>/dev/null | tail -n 1)}
 export KERNEL_REV BASE_REV PKGDEST SRCDEST="$CACHE"
 for p in linux-wired wired-base wired-keyring; do
-    ( cd "packages/$p" && makepkg -f --nodeps --noconfirm )
+    ( cd "packages/$p" && PACKAGER="Wired Linux <repo@lainiwakura.cc>" makepkg -f --nodeps --noconfirm )
 done
 for f in "$PKGDEST"/*.pkg.tar.zst; do
     [ -f "$f.sig" ] || gpg --batch --yes --default-key "$KEY" --detach-sign "$f"

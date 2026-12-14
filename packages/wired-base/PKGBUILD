@@ -9,7 +9,7 @@ _version="$VERSION_ID ($_codename)"
 _pretty="$NAME $_version"
 pkgdesc="Wired Linux base: boot menu, snapshots, Wi-Fi, console palette and system files"
 arch=('x86_64')
-url="https://lainiwakura.cc/wired"
+url="https://wired.lainiwakura.cc"
 license=('MIT')
 depends=('diffutils' 'dracut' 'kmod' 'sudo' 'wpa_supplicant' 'zram-generator')
 makedepends=('rust')
@@ -92,7 +92,6 @@ package() {
         "$VERSION_ID" "$(printf '%s' "$VERSION_CODENAME" | tr '[:lower:]' '[:upper:]')" > "$p/usr/lib/wired/issue"
     sed -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$_pretty\"/" \
         -e "s/^VERSION=.*/VERSION=\"$_version\"/" \
-        -e "s/^ID_LIKE=.*/ID_LIKE=arch/" \
         "$_root/overlay/etc/os-release" > "$p/usr/lib/wired/os-release"
     printf 'NAME="Wired Linux"\nVERSION_ID=%s\nVERSION_CODENAME=%s\nBASE="Arch Linux"\n' \
         "$VERSION_ID" "$VERSION_CODENAME" > "$p/usr/lib/wired-release"

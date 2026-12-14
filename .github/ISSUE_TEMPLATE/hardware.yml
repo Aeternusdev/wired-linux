@@ -32,7 +32,7 @@ body:
     attributes:
       label: Wired version
       description: From `fetch` or `cat /etc/os-release`.
-      placeholder: 1.0rc2
+      placeholder: 2.0rc1
     validations:
       required: true
   - type: dropdown
