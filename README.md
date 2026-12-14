@@ -15,6 +15,13 @@
 
 ---
 
+> [!CAUTION]
+> **This is the `1.x` branch: legacy, on Void Linux.** It keeps 1.x (*Weird*) as it was when
+> Wired moved to Arch Linux with 2.0 (*Girls*). It gets few updates, maybe none: no new
+> features, and fixes only if something serious comes up. 1.x can't upgrade to 2.0 with
+> `w -Syu`; the way there is reinstalling from a 2.0 ISO. Current Wired is on
+> [`main`](https://github.com/Aeternusdev/wired-linux/tree/main).
+
 Wired is Void Linux's `base-system`, runit and xbps with its own kernel (`linux-wired`, built
 from the stable tree with a custom config) and its own installers. It ships as a hybrid ISO
 for BIOS and UEFI.
