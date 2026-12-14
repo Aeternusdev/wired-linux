@@ -286,13 +286,17 @@ KV=$(sed -n 's/^pkgver=//p' packages/linux-wired/PKGBUILD)
 KERNEL_REV=${KERNEL_REV:-$(sed -n "s/^$KV=//p" kernel/revisions 2>/dev/null | tail -n 1)}
 BASE_REV=${BASE_REV:-$(sed -n "s/^$VERSION_ID=//p" packages/wired-base/revisions 2>/dev/null | tail -n 1)}
 export KERNEL_REV BASE_REV PKGDEST SRCDEST="$CACHE"
+# out/arch keeps older builds for repo/publish.sh: the ISO only takes this build's files
+BUILT=()
 for p in linux-wired wired-base wired-keyring; do
     ( cd "packages/$p" && PACKAGER="Wired Linux <repo@lainiwakura.cc>" makepkg -f --nodeps --noconfirm )
+    mapfile -t -O "${#BUILT[@]}" BUILT < <(cd "packages/$p" && makepkg --packagelist | grep -v -- -debug-)
 done
-for f in "$PKGDEST"/*.pkg.tar.zst; do
+for f in "${BUILT[@]}"; do
+    [ -f "$f" ] || { echo "makepkg didn't make $f"; exit 1; }
     [ -f "$f.sig" ] || gpg --batch --yes --default-key "$KEY" --detach-sign "$f"
 done
-KPKG=$(ls "$PKGDEST"/linux-wired-*.pkg.tar.zst | tail -n 1)
+KPKG=$(printf '%s\n' "${BUILT[@]}" | grep '/linux-wired-[^/]*$')
 rm -rf "$WORK/kernel-pkg"
 mkdir -p "$WORK/kernel-pkg"
 bsdtar -xf "$KPKG" -C "$WORK/kernel-pkg"
@@ -342,7 +346,7 @@ mkdir -p "$R/etc/ssl/certs"
 cp -L /etc/ssl/certs/ca-certificates.crt "$R/etc/ssl/certs/ca-certificates.crt"
 # Wired's packages for wired-install (a local, signed repository: kernel + tools)
 install -d "$R/usr/lib/wired/repo"
-cp "$PKGDEST"/*.pkg.tar.zst "$PKGDEST"/*.pkg.tar.zst.sig "$R/usr/lib/wired/repo/"
+for f in "${BUILT[@]}"; do cp "$f" "$f.sig" "$R/usr/lib/wired/repo/"; done
 ( cd "$R/usr/lib/wired/repo" && repo-add -s -k "$KEY" wired.db.tar.gz ./*.pkg.tar.zst >/dev/null )
 # the kernel package: modules for udev and the installer's dracut, vmlinuz on the ISO
 bsdtar -xf "$KPKG" -C "$R"
@@ -434,7 +438,11 @@ unzip -joq "$OVERPASS" -d "$R/usr/share/fonts/overpass" \
     Overpass-3.0.5/webfonts/overpass-mono-webfont/overpass-mono-regular.ttf \
     Overpass-3.0.5/webfonts/overpass-mono-webfont/overpass-mono-semibold.ttf \
     Overpass-3.0.5/LICENSE.md
+# Arch keeps the layouts in xkeyboard-config-2, and X11/xkb is a link to it: copy both, or the
+# graphical installer has no keymap and dies at the first key press
+cp -a "$LA/usr/share/xkeyboard-config-2" "$R/usr/share/"
 cp -a "$LA/usr/share/X11/xkb" "$R/usr/share/X11/"
+[ -f "$R/usr/share/X11/xkb/rules/evdev" ] || { echo "xkb data missing from the live system"; exit 1; }
 mkdir -p "$R/usr/share/X11/locale/en_US.UTF-8"
 for f in compose.dir locale.alias locale.dir en_US.UTF-8/Compose; do
     install -m644 "$LA/usr/share/X11/locale/$f" "$R/usr/share/X11/locale/$f"
