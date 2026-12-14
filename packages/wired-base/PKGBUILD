@@ -8,10 +8,12 @@ _codename=$(printf '%s' "$VERSION_CODENAME" | sed 's/^./\U&/')
 _version="$VERSION_ID ($_codename)"
 _pretty="$NAME $_version"
 pkgdesc="Wired Linux base: boot menu, snapshots, Wi-Fi, console palette and system files"
-arch=('any')
+arch=('x86_64')
 url="https://lainiwakura.cc/wired"
 license=('MIT')
 depends=('dracut' 'kmod' 'sudo' 'wpa_supplicant' 'zram-generator')
+makedepends=('rust')
+options=('!debug')
 optdepends=('fastfetch: the login greeting config'
             'dconf: the GDM theme'
             'networkmanager: desktops that use it')
@@ -24,8 +26,18 @@ backup=('etc/pacman.d/wired-mirrorlist'
         'etc/dconf/db/gdm.d/10-wired'
         'etc/dconf/profile/gdm')
 
+build() {
+    export CARGO_HOME="$srcdir/cargo-home"
+    export CARGO_TARGET_DIR="$srcdir/w-target"
+    cargo build --release --offline --locked --manifest-path "$_root/w/Cargo.toml"
+}
+
 package() {
     local p="$pkgdir" src="$_root/packages/wired-base"
+
+    install -Dm755 "$srcdir/w-target/release/w" "$p/usr/bin/wired-pkg"
+    install -d "$p/usr/lib/wired/bin"
+    ln -s /usr/bin/wired-pkg "$p/usr/lib/wired/bin/w"
 
     install -Dm755 "$src/wired-kernel" "$p/usr/bin/wired-kernel"
     install -Dm755 "$src/wired-snapshot" "$p/usr/bin/wired-snapshot"
