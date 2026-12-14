@@ -24,7 +24,7 @@ CODENAME=$(printf '%s' "${VERSION_CODENAME:?}" | sed 's/^./\U&/')
 VERSION="$VERSION_ID ($CODENAME)"
 PRETTY_NAME="$NAME $VERSION"     # only VERSION_ID (and VERSION_CODENAME) need bumping in overlay/etc/os-release
 KERNEL=${KERNEL:-7.3}
-STABLE=https://github.com/gregkh/linux.git
+STABLE=https://github.com/torvalds/linux.git
 ISO="$ROOT/out/wired-linux-${VERSION_ID}.iso"
 WORK="$ROOT/work"
 PKGS="$ROOT/out/repo/x86_64"
@@ -145,7 +145,8 @@ LINUX_FIRMWARE=${LINUX_FIRMWARE:-}
 CACHE="$ROOT/cache"
 
 # ---------------------------------------------------------------- kernel ---
-# KERNEL is a series (7.3 -> its newest stable release) or an exact version (7.3.5)
+# KERNEL is a series (7.3 -> its newest point release in the tree, 7.3 for Linus' tree) or an
+# exact version (7.3.5)
 case "$KERNEL" in
     *.*.*) KVERSION=$KERNEL ;;
     *)  KVERSION=$(git ls-remote --tags "$STABLE" "refs/tags/v$KERNEL.*" 2>/dev/null |
@@ -157,7 +158,7 @@ KSRC="$ROOT/kernel-src/linux-$SERIES"     # one tree per series: point releases 
 want=$KVERSION; case "$want" in *.*.*) ;; *) want=$want.0 ;; esac
 
 if [ ! -d "$KSRC/.git" ]; then
-    log "Fetching Linux v$KVERSION (stable tree)"
+    log "Fetching Linux v$KVERSION (Linus' tree)"
     mkdir -p "$ROOT/kernel-src"
     git clone --depth 1 --branch "v$KVERSION" "$STABLE" "$KSRC"
 elif [ "$(make -C "$KSRC" -s kernelversion)" != "$want" ]; then
