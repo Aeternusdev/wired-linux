@@ -1,16 +1,12 @@
+# WARNING: not ported to 2.0 yet. These steps build 1.x on Ubuntu; build.sh now needs Arch
+# (pacman, makepkg, repo-add), so the job would fail. It only runs by hand until it moves to an
+# archlinux:base-devel container (Phase 7 of docs/arch-migration.md, deferred).
+#
 # Builds the ISO and runs the automated install tests (test/run.sh) in QEMU with KVM.
-# Push / pull request: the quick cases. By hand (Actions > test > Run workflow): pick the cases,
-# e.g. "all". Every Sunday: everything, so a Void or kernel update that breaks something shows up.
+# By hand (Actions > test > Run workflow): pick the cases, e.g. "all".
 name: test
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['**.md', 'docs/**']
-  pull_request:
-    paths-ignore: ['**.md', 'docs/**']
-  schedule:
-    - cron: '17 4 * * 0'
   workflow_dispatch:
     inputs:
       cases:
@@ -65,7 +61,7 @@ jobs:
           key: kernel-${{ steps.kernel.outputs.version }}-${{ hashFiles('kernel/wired.config') }}
           restore-keys: kernel-
 
-      - name: Cache tools, firmware and Void packages
+      - name: Cache tools, firmware and packages
         uses: actions/cache@v4
         with:
           path: cache

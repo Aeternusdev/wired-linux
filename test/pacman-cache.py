@@ -20,20 +20,27 @@ def count(key, n=1):
         STATS[key] += n
 
 
+# A local cache in front of an Arch mirror, for test/run.sh: packages (name-ver-rel-arch
+# .pkg.tar.zst and their .sig) are kept by name and never fetched twice; the databases (.db,
+# .files) are revalidated with the mirror on every request.
+
+
 def is_package(name):
-    return name.endswith(".xbps") or name.endswith(".xbps.sig2") or name.endswith(".xbps.sig")
+    return ".pkg.tar." in name
+
+
+def stem(name):
+    return name.split(".pkg.tar.")[0]
 
 
 def pkgname(name):
-    base = name.split(".xbps")[0]
-    return base.rsplit(".", 1)[0].rsplit("-", 1)[0]
+    return stem(name).rsplit("-", 3)[0]
 
 
 def prune(path):
     keep = pkgname(path.name)
-    stem = path.name.split(".xbps")[0]
-    for old in path.parent.glob(f"{keep}-*.xbps*"):
-        if pkgname(old.name) == keep and old.name.split(".xbps")[0] != stem:
+    for old in path.parent.glob(f"{keep}-*.pkg.tar.*"):
+        if pkgname(old.name) == keep and stem(old.name) != stem(path.name):
             old.unlink(missing_ok=True)
 
 
