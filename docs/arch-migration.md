@@ -270,7 +270,7 @@ clash with pacman's flags.
       newer one (same idea as `update_xbps_first`)
 - [ ] No partial upgrades: `-Sy pkg` without `u` is refused, with an explanation and the right
       command (`w -Syu pkg`). `--force-partial` for people who know
-- [ ] News: before `-Syu`, read Arch's news feed and Wired's, show what's newer than the last
+- [x] News: before `-Syu`, read Arch's news feed and Wired's, show what's newer than the last
       full upgrade in `/var/log/pacman.log`, and ask to continue. `w news` shows them anytime
 - [x] Reboot notice when `linux-wired`, `systemd`, `glibc` or the GPU stack were upgraded
 

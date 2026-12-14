@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
@@ -10,6 +10,8 @@ unsafe extern "C" {
 
 const WATCH: &[&str] =
     &["linux-wired", "systemd", "glibc", "mesa", "vulkan-radeon", "vulkan-intel", "nvidia-utils"];
+const ARCH_NEWS: &str = "https://archlinux.org/feeds/news/";
+const WIRED_NEWS: &str = "https://wired.lainiwakura.cc/news/feed.xml";
 
 struct Out {
     color: bool,
@@ -39,6 +41,7 @@ struct Pacman {
     refresh: bool,
     sysupgrade: bool,
     root: bool,
+    noconfirm: bool,
     short: Vec<char>,
     targets: Vec<String>,
 }
@@ -70,6 +73,8 @@ impl Pacman {
                     "refresh" => p.refresh = true,
                     "sysupgrade" => p.sysupgrade = true,
                     "root" | "sysroot" => p.root = true,
+                    "noconfirm" => p.noconfirm = true,
+                    "confirm" => p.noconfirm = false,
                     _ => {}
                 }
                 if !long.contains('=') && takes_value(name) {
@@ -147,6 +152,10 @@ impl Pacman {
 
     fn snapshot_hint(&self) -> bool {
         !self.root && !self.query && !self.deptest
+    }
+
+    fn upgrade_check(&self) -> bool {
+        self.sync && self.sysupgrade && !self.root
     }
 }
 
@@ -581,6 +590,172 @@ fn doctor(out: &Out) -> ExitCode {
     if r.fails == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
+struct News {
+    date: String,
+    source: &'static str,
+    title: String,
+    link: String,
+}
+
+fn fetch(url: &str) -> Option<String> {
+    let o = if have("curl") {
+        Command::new("curl").args(["-fsSL", "--max-time", "10", url]).output()
+    } else if have("wget") {
+        Command::new("wget").args(["-qO-", "--timeout=10", url]).output()
+    } else {
+        return None;
+    };
+    let o = o.ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+fn tag<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = s.find(&open)? + open.len();
+    let end = s[start..].find(&close)? + start;
+    Some(&s[start..end])
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn rfc3339_date(s: &str) -> Option<String> {
+    let d = s.get(0..10)?;
+    let b = d.as_bytes();
+    if b[4] == b'-' && b[7] == b'-' && d.bytes().filter(u8::is_ascii_digit).count() == 8 {
+        Some(d.to_string())
+    } else {
+        None
+    }
+}
+
+fn rfc2822_date(s: &str) -> Option<String> {
+    let mut it = s.split_whitespace();
+    let first = it.next()?;
+    let (day, mon, year) = if first.ends_with(',') {
+        (it.next()?, it.next()?, it.next()?)
+    } else {
+        (first, it.next()?, it.next()?)
+    };
+    let m = match mon {
+        "Jan" => "01",
+        "Feb" => "02",
+        "Mar" => "03",
+        "Apr" => "04",
+        "May" => "05",
+        "Jun" => "06",
+        "Jul" => "07",
+        "Aug" => "08",
+        "Sep" => "09",
+        "Oct" => "10",
+        "Nov" => "11",
+        "Dec" => "12",
+        _ => return None,
+    };
+    Some(format!("{year}-{m}-{:0>2}", day.trim_end_matches(',')))
+}
+
+fn parse_feed(xml: &str, source: &'static str) -> Vec<News> {
+    let atom = xml.contains("<entry");
+    let (open, close) = if atom { ("<entry", "</entry>") } else { ("<item", "</item>") };
+    let mut out = Vec::new();
+    for chunk in xml.split(open).skip(1) {
+        let chunk = chunk.split(close).next().unwrap_or(chunk);
+        let Some(title) = tag(chunk, "title") else {
+            continue;
+        };
+        let date = ["published", "updated", "pubDate"]
+            .iter()
+            .find_map(|t| tag(chunk, t))
+            .and_then(|d| rfc3339_date(d.trim()).or_else(|| rfc2822_date(d.trim())));
+        let Some(date) = date else {
+            continue;
+        };
+        let link = tag(chunk, "link")
+            .map(str::to_string)
+            .or_else(|| {
+                chunk
+                    .split("<link")
+                    .nth(1)?
+                    .split_once("href=\"")?
+                    .1
+                    .split_once('"')
+                    .map(|(h, _)| h.to_string())
+            })
+            .unwrap_or_default();
+        out.push(News { date, source, title: unescape(title.trim()), link });
+    }
+    out
+}
+
+fn last_upgrade() -> Option<String> {
+    let log = fs::read_to_string("/var/log/pacman.log").ok()?;
+    log.lines()
+        .filter(|l| l.contains("starting full system upgrade"))
+        .last()
+        .and_then(|l| l.strip_prefix('['))
+        .and_then(|l| l.split(']').next())
+        .and_then(rfc3339_date)
+}
+
+fn news(since: Option<&str>) -> Vec<News> {
+    let mut all = Vec::new();
+    for (url, source) in [(ARCH_NEWS, "Arch"), (WIRED_NEWS, "Wired")] {
+        if let Some(xml) = fetch(url) {
+            all.extend(
+                parse_feed(&xml, source)
+                    .into_iter()
+                    .filter(|n| since.map_or(true, |s| n.date.as_str() > s)),
+            );
+        }
+    }
+    all.sort_by(|a, b| b.date.cmp(&a.date));
+    all.truncate(10);
+    all
+}
+
+fn print_news(list: &[News]) {
+    for n in list {
+        println!("  {}  [{}] {}", n.date, n.source, n.title);
+        if !n.link.is_empty() {
+            println!("                {}", n.link);
+        }
+    }
+}
+
+fn confirm() -> bool {
+    if !io::stdin().is_terminal() {
+        return true;
+    }
+    print!("Continue? [Y/n] ");
+    let _ = io::stdout().flush();
+    let mut s = String::new();
+    if io::stdin().read_line(&mut s).is_err() {
+        return true;
+    }
+    !matches!(s.trim().to_ascii_lowercase().as_str(), "n" | "no")
+}
+
+fn news_command(out: &Out) -> ExitCode {
+    let list = news(None);
+    if list.is_empty() {
+        out.error("no news (offline?)");
+        return ExitCode::from(1);
+    }
+    out.step("Wired and Arch news");
+    print_news(&list);
+    ExitCode::SUCCESS
+}
+
 fn after_transaction(p: &Pacman, out: &Out) {
     if p.query || p.deptest {
         return;
@@ -602,6 +777,9 @@ fn run_subcommand(name: &str, rest: &[String], out: &Out) -> Option<ExitCode> {
     }
     if name == "doctor" {
         return Some(doctor(out));
+    }
+    if name == "news" {
+        return Some(news_command(out));
     }
     let (prog, argv) = match name {
         "kernel" => (
@@ -678,6 +856,17 @@ fn main() -> ExitCode {
             println!("# if newer: {}pacman -S --needed archlinux-keyring wired-keyring", prefix(sudo));
         }
         return ExitCode::SUCCESS;
+    }
+
+    if p.upgrade_check() {
+        let list = news(last_upgrade().as_deref());
+        if !list.is_empty() {
+            out.step("News since the last full upgrade");
+            print_news(&list);
+            if !p.noconfirm && !confirm() {
+                return ExitCode::from(1);
+            }
+        }
     }
 
     if p.keyrings_first() {
@@ -781,6 +970,38 @@ mod tests {
         assert!(p(&["-Rns", "nvim"]).snapshot_hint());
         assert!(!p(&["-Q"]).snapshot_hint());
         assert!(!p(&["-S", "nvim", "--root", "/mnt"]).snapshot_hint());
+    }
+
+    #[test]
+    fn news_dates() {
+        assert_eq!(rfc3339_date("2026-12-14T00:01:50-0300").as_deref(), Some("2026-12-14"));
+        assert_eq!(rfc2822_date("Tue, 08 Dec 2026 15:42:33 +0000").as_deref(), Some("2026-12-08"));
+        assert_eq!(rfc2822_date("8 Dec 2026 15:42:33 +0000").as_deref(), Some("2026-12-08"));
+        assert_eq!(rfc2822_date("garbage"), None);
+    }
+
+    #[test]
+    fn parses_rss_and_atom() {
+        let rss = r#"<rss><channel><item><title>A &amp; B</title><link>https://a/</link><pubDate>Tue, 08 Dec 2026 15:42:33 +0000</pubDate></item></channel></rss>"#;
+        let a = parse_feed(rss, "Arch");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].title, "A & B");
+        assert_eq!(a[0].date, "2026-12-08");
+        assert_eq!(a[0].link, "https://a/");
+
+        let atom = r#"<feed><entry><title>C</title><link href="https://c/"/><updated>2026-12-12T00:00:00Z</updated></entry></feed>"#;
+        let b = parse_feed(atom, "Wired");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].date, "2026-12-12");
+        assert_eq!(b[0].link, "https://c/");
+    }
+
+    #[test]
+    fn news_only_on_upgrades() {
+        assert!(p(&["-Syu"]).upgrade_check());
+        assert!(p(&["-Su"]).upgrade_check());
+        assert!(!p(&["-Q"]).upgrade_check());
+        assert!(!p(&["-Syu", "--root", "/mnt"]).upgrade_check());
     }
 
     #[test]
