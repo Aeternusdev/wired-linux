@@ -10,11 +10,10 @@
 #   ./build.sh release        upload the ISO with signed SHA256SUMS, notes and latest.json to R2, tag
 #
 # Env:
-#   KERNEL=7.4 | 7.3.5        series (newest point release) or exact version; default 7.3
 #   KERNEL_REV=2              one-off linux-wired revision (normally kernel/revisions)
 #   BASE_REV=2                one-off wired-base revision (normally packages/wired-base/revisions)
 #   LINUX_FIRMWARE=20261110   linux-firmware tag; default latest
-#   VOID_MIRROR=...           mirror for the live system's Void packages
+#   MIRROR=...               Arch mirror for the live system's packages
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
@@ -23,38 +22,17 @@ ROOT=$PWD
 CODENAME=$(printf '%s' "${VERSION_CODENAME:?}" | sed 's/^./\U&/')
 VERSION="$VERSION_ID ($CODENAME)"
 PRETTY_NAME="$NAME $VERSION"     # only VERSION_ID (and VERSION_CODENAME) need bumping in overlay/etc/os-release
-KERNEL=${KERNEL:-7.3}
-STABLE=https://github.com/torvalds/linux.git
 ISO="$ROOT/out/wired-linux-${VERSION_ID}.iso"
 WORK="$ROOT/work"
-PKGS="$ROOT/out/repo/x86_64"
+PKGDEST="$ROOT/out/arch"
 
 log() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
 
 # --------------------------------------------------------------- publish ---
-# No build: hand the packages of the last build to the publish script (which re-indexes,
-# signs with your private key and uploads). The static xbps tools go first in PATH.
+# No build: hand the packages of the last build to repo/publish.sh (it signs, indexes and
+# uploads them to the R2 repository).
 if [ "${1:-}" = publish ]; then
-    REPO_DIR=${REPO_DIR:-$HOME/wired/repo}
-    PUBLISH_SCRIPT=${PUBLISH_SCRIPT:-$HOME/wired/publish-repo.sh}
-    ls "$PKGS"/*.xbps >/dev/null 2>&1 || { echo "no packages in $PKGS: run ./build.sh first"; exit 1; }
-    [ -f "$PUBLISH_SCRIPT" ] || { echo "publish script not found: $PUBLISH_SCRIPT"; exit 1; }
-    mkdir -p "$REPO_DIR/x86_64"
-    # A published package never changes under the same version: a rebuild produces another
-    # archive (other hash), and replacing it would break clients' checks. Bump the version or
-    # the revision (kernel/revisions) to publish a rebuild.
-    for f in "$PKGS"/*.xbps; do
-        dest="$REPO_DIR/x86_64/${f##*/}"
-        if [ -f "$dest" ]; then
-            if ! cmp -s "$f" "$dest"; then
-                log "${f##*/}: already published (a different build); keeping the published one"
-            fi
-            continue
-        fi
-        log "${f##*/} -> $REPO_DIR/x86_64/"
-        cp "$f" "$REPO_DIR/x86_64/"
-    done
-    PATH="$ROOT/cache/xbps-static:$PATH" REPO_DIR="$REPO_DIR" exec sh "$PUBLISH_SCRIPT"
+    exec "$ROOT/repo/publish.sh"
 fi
 
 # --------------------------------------------------------------- release ---
@@ -94,7 +72,7 @@ if [ "${1:-}" = release ]; then
     openssl dgst -sha256 -verify repo/wired-repo.pub.pem -signature "$REL/SHA256SUMS.sig" "$REL/SHA256SUMS" \
         >/dev/null || fail "the signature doesn't verify with repo/wired-repo.pub.pem (another key?)"
     printf '# Wired Linux %s\n%s\n' "$VERSION" "$notes" > "$REL/CHANGELOG.md"
-    kernel=$(ls "$PKGS"/linux-wired-*.xbps 2>/dev/null | sed -n 's|.*/linux-wired-\(.*\)\.x86_64\.xbps$|\1|p' | head -n 1)
+    kernel=$(ls "$PKGDEST"/linux-wired-*.pkg.tar.zst 2>/dev/null | sed -n 's|.*/linux-wired-\([^-]*\)-.*|\1|p' | head -n 1)
     sha=$(cut -d' ' -f1 "$REL/SHA256SUMS")
     cat > "$REL/latest.json" <<EOJ
 {
@@ -129,57 +107,26 @@ EOV
     exit 0
 fi
 
-for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd depmod modinfo readelf realpath; do
+for tool in git make gcc flex bison bc xorriso grub-mkrescue busybox cpio fakeroot cargo loadkeys cmake pkg-config zstd depmod modinfo readelf realpath bsdtar pacman makepkg repo-add gpg; do
     command -v "$tool" >/dev/null || { echo "missing: $tool (see requirements at top of build.sh)"; exit 1; }
 done
-[ -d /usr/lib/grub/i386-pc ]     || { echo "missing: grub-pc-bin (BIOS boot)"; exit 1; }
-[ -d /usr/lib/grub/x86_64-efi ]  || { echo "missing: grub-efi-amd64-bin (UEFI boot)"; exit 1; }
-[ -d /usr/share/keymaps/i386 ]   || { echo "missing: console-data (keyboard layouts)"; exit 1; }
+[ -d /usr/lib/grub/i386-pc ]     || { echo "missing: grub (BIOS modules)"; exit 1; }
+[ -d /usr/lib/grub/x86_64-efi ]  || { echo "missing: grub (UEFI modules)"; exit 1; }
+[ -d /usr/share/kbd/keymaps/i386 ] || { echo "missing: kbd (keyboard layouts)"; exit 1; }
 [ -d /usr/share/zoneinfo/Europe ] || { echo "missing: tzdata (timezones)"; exit 1; }
 
 LIMINE=11.4.1
 E2FSPROGS=1.47.4
-XBPS=0.60.7
-LIBARCHIVE=3.8.11
 LINUX_FIRMWARE=${LINUX_FIRMWARE:-}
+MIRROR=${MIRROR:-https://geo.mirror.pkgbuild.com}
 CACHE="$ROOT/cache"
-
-# ---------------------------------------------------------------- kernel ---
-# KERNEL is a series (7.3 -> its newest point release in the tree, 7.3 for Linus' tree) or an
-# exact version (7.3.5)
-case "$KERNEL" in
-    *.*.*) KVERSION=$KERNEL ;;
-    *)  KVERSION=$(git ls-remote --tags "$STABLE" "refs/tags/v$KERNEL.*" 2>/dev/null |
-            sed -n 's|.*refs/tags/v\([0-9][0-9.]*\)$|\1|p' | sort -V | tail -n 1 || true)
-        KVERSION=${KVERSION:-$KERNEL} ;;   # no point release yet (or offline): the .0
-esac
-SERIES=$(echo "$KVERSION" | cut -d. -f1,2)
-KSRC="$ROOT/kernel-src/linux-$SERIES"     # one tree per series: point releases build incrementally
-want=$KVERSION; case "$want" in *.*.*) ;; *) want=$want.0 ;; esac
-
-if [ ! -d "$KSRC/.git" ]; then
-    log "Fetching Linux v$KVERSION (Linus' tree)"
-    mkdir -p "$ROOT/kernel-src"
-    git clone --depth 1 --branch "v$KVERSION" "$STABLE" "$KSRC"
-elif [ "$(make -C "$KSRC" -s kernelversion)" != "$want" ]; then
-    log "Updating the kernel source to v$KVERSION"
-    git -C "$KSRC" fetch --depth 1 "$STABLE" "refs/tags/v$KVERSION:refs/tags/v$KVERSION"
-    git -C "$KSRC" checkout -q "v$KVERSION"
-fi
-KERNEL=$KVERSION
-
-log "Configuring Linux v$KERNEL"
-make -C "$KSRC" -s x86_64_defconfig
-"$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KSRC" "$KSRC/.config" kernel/wired.config >/dev/null
-make -C "$KSRC" -s olddefconfig
-
-log "Compiling Linux v$KERNEL (first build takes a while; later builds are incremental)"
-make -C "$KSRC" -j"$(nproc)" bzImage modules
-KVER=$(make -C "$KSRC" -s kernelrelease)
+KEY=$(cut -d: -f1 "$ROOT/packages/wired-keyring/wired-trusted")
+[ -n "$KEY" ] || { echo "no signing key in packages/wired-keyring/wired-trusted"; exit 1; }
+gpg --list-secret-keys "$KEY" >/dev/null 2>&1 ||
+    { echo "the secret key $KEY isn't in your keyring (see packages/wired-keyring)"; exit 1; }
 
 # ----------------------------------------------------------------- tools ---
-# Everything the live system needs to install itself. All static binaries,
-# because the live system has no libc. Cached in cache/.
+# Everything the live system needs to install itself. Cached in cache/.
 mkdir -p "$CACHE"
 
 log "Building wired-install and w"
@@ -189,37 +136,6 @@ for crate in installer w; do
 done
 INSTALLER="$ROOT/installer/target/x86_64-unknown-linux-gnu/release/wired-install"
 W_BIN="$ROOT/w/target/x86_64-unknown-linux-gnu/release/w"
-
-if [ ! -x "$CACHE/xbps-static/xbps-install" ]; then
-    # static xbps: a minimal libarchive (zstd/xz/zlib/bzip2 only) keeps the link simple
-    log "Building static xbps $XBPS (libarchive $LIBARCHIVE)"
-    rm -rf "$CACHE/libarchive" "$CACHE/la-build" "$CACHE/la-prefix" "$CACHE/xbps" "$CACHE/xbps-static"
-    git clone --depth 1 --branch "v$LIBARCHIVE" https://github.com/libarchive/libarchive.git "$CACHE/libarchive"
-    cmake -S "$CACHE/libarchive" -B "$CACHE/la-build" -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX="$CACHE/la-prefix" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-        -DBUILD_SHARED_LIBS=OFF -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF \
-        -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF -DENABLE_LIBXML2=OFF -DENABLE_EXPAT=OFF \
-        -DENABLE_ACL=OFF -DENABLE_ICONV=OFF -DENABLE_NETTLE=OFF -DENABLE_OPENSSL=OFF \
-        -DENABLE_LZ4=OFF -DENABLE_LIBB2=OFF -DENABLE_LZO=OFF -DENABLE_PCREPOSIX=OFF \
-        -DENABLE_PCRE2POSIX=OFF -DENABLE_MBEDTLS=OFF \
-        -DENABLE_ZSTD=ON -DENABLE_LZMA=ON -DENABLE_ZLIB=ON -DENABLE_BZip2=ON >/dev/null
-    cmake --build "$CACHE/la-build" -j"$(nproc)" >/dev/null
-    cmake --install "$CACHE/la-build" >/dev/null
-    git clone --depth 1 --branch "$XBPS" https://github.com/void-linux/xbps.git "$CACHE/xbps"
-    (
-        cd "$CACHE/xbps"
-        export PKG_CONFIG_PATH="$CACHE/la-prefix/lib/pkgconfig"
-        PKG_CONFIG="pkg-config --static" ./configure --prefix=/usr --sysconfdir=/etc --enable-static >/dev/null
-        echo "LIBXBPS_LDFLAGS += -L$CACHE/la-prefix/lib -larchive -lzstd -llzma -lbz2 -lz -lm" >> config.mk
-        echo "LDFLAGS += -lzstd -llzma -lbz2 -lz -lm" >> config.mk
-        make -j"$(nproc)" >/dev/null
-    )
-    mkdir -p "$CACHE/xbps-static"
-    for f in "$CACHE"/xbps/bin/*/*.static; do
-        install -m755 "$f" "$CACHE/xbps-static/$(basename "$f" .static)"
-        strip "$CACHE/xbps-static/$(basename "$f" .static)"
-    done
-fi
 
 if [ ! -x "$CACHE/limine-tool" ]; then
     log "Fetching Limine $LIMINE"
@@ -244,36 +160,45 @@ if [ ! -x "$CACHE/mke2fs" ]; then
     strip "$CACHE/mke2fs"
 fi
 
-if [ ! -d "$CACHE/void-keys" ]; then
-    log "Fetching Void Linux repository signing keys"
-    rm -rf "$CACHE/void-packages"
-    git clone --depth 1 --filter=blob:none --sparse https://github.com/void-linux/void-packages.git "$CACHE/void-packages"
-    git -C "$CACHE/void-packages" sparse-checkout set common/repo-keys
-    mkdir -p "$CACHE/void-keys"
-    cp "$CACHE"/void-packages/common/repo-keys/*.plist "$CACHE/void-keys/"
+# Arch programs and their libraries for the live system, which is otherwise BusyBox only:
+# Wi-Fi (wpa_supplicant, iw), disk encryption (cryptsetup), Btrfs (btrfs-progs), util-linux's
+# disk tools (sfdisk, fdisk, cfdisk, lsblk, blkid...), pacman for the installer, and systemd's
+# udev for libinput. The packages + dependencies are only downloaded (signatures checked
+# against Arch's keyring) and unpacked here; the rootfs step copies the programs it needs and
+# their libraries. Change the list and the next build fetches again.
+LIVE_ARCH_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses libinput libxkbcommon xkeyboard-config fontconfig ttf-dejavu terminus-font libx11 gnupg pacman systemd"
+LIVE_ARCH="$CACHE/live-arch"
+if [ "$(cat "$LIVE_ARCH/.pkgs" 2>/dev/null)" != "$LIVE_ARCH_PKGS" ]; then
+    log "Fetching Arch packages for the live system: $LIVE_ARCH_PKGS"
+    rm -rf "$LIVE_ARCH"
+    mkdir -p "$LIVE_ARCH/pkgs" "$LIVE_ARCH/db" "$LIVE_ARCH/files"
+    {
+        printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n\n'
+        for repo in core extra; do
+            printf '[%s]\nServer = %s/$repo/os/$arch\n\n' "$repo" "${MIRROR%/}"
+        done
+    } > "$LIVE_ARCH/pacman.conf"
+    fakeroot -- pacman -Sy --noconfirm --dbpath "$LIVE_ARCH/db" --cachedir "$LIVE_ARCH/pkgs" \
+        --config "$LIVE_ARCH/pacman.conf"
+    # shellcheck disable=SC2086
+    fakeroot -- pacman -Sw --noconfirm --dbpath "$LIVE_ARCH/db" --cachedir "$LIVE_ARCH/pkgs" \
+        --config "$LIVE_ARCH/pacman.conf" $LIVE_ARCH_PKGS
+    for p in "$LIVE_ARCH"/pkgs/*.pkg.tar.zst; do
+        bsdtar -xf "$p" -C "$LIVE_ARCH/files"
+    done
+    echo "$LIVE_ARCH_PKGS" > "$LIVE_ARCH/.pkgs"
 fi
 
-# Void programs for the live system, which is otherwise BusyBox only: Wi-Fi (wpa_supplicant, iw),
-# disk encryption (cryptsetup), Btrfs (btrfs-progs) and util-linux's disk tools (sfdisk, fdisk,
-# cfdisk, lsblk, blkid...). The packages + dependencies are only downloaded (signatures checked
-# against Void's keys) and unpacked here; the rootfs step copies the programs it needs and their
-# libraries. Change the list and the next build fetches again.
-VOID_MIRROR=${VOID_MIRROR:-https://repo-fastly.voidlinux.org/current}
-LIVE_VOID_PKGS="wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses-base eudev libinput libxkbcommon xkeyboard-config fontconfig dejavu-fonts-ttf terminus-font libX11"
-LIVE_VOID="$CACHE/live-void"
-if [ "$(cat "$LIVE_VOID/.pkgs" 2>/dev/null)" != "$LIVE_VOID_PKGS" ]; then
-    log "Fetching Void packages for the live system: $LIVE_VOID_PKGS"
-    rm -rf "$LIVE_VOID"
-    mkdir -p "$LIVE_VOID/db/var/db/xbps/keys" "$LIVE_VOID/pkgs" "$LIVE_VOID/files"
-    cp "$CACHE"/void-keys/*.plist "$LIVE_VOID/db/var/db/xbps/keys/"
-    # shellcheck disable=SC2086
-    XBPS_ARCH=x86_64 SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
-        "$CACHE/xbps-static/xbps-install" -S -D -y -r "$LIVE_VOID/db" -c "$LIVE_VOID/pkgs" \
-        -R "$VOID_MIRROR" $LIVE_VOID_PKGS
-    for p in "$LIVE_VOID"/pkgs/*.xbps; do
-        tar -xf "$p" -C "$LIVE_VOID/files"
-    done
-    echo "$LIVE_VOID_PKGS" > "$LIVE_VOID/.pkgs"
+# The live system's pacman keyring: Arch's keys and Wired's, for the ISO's [wired] repo.
+LIVE_GPG="$CACHE/live-gnupg"
+if [ ! -f "$LIVE_GPG/.ready" ]; then
+    log "Creating the live pacman keyring"
+    rm -rf "$LIVE_GPG"
+    fakeroot -- pacman-key --gpgdir "$LIVE_GPG" --init
+    fakeroot -- pacman-key --gpgdir "$LIVE_GPG" --populate archlinux
+    fakeroot -- gpg --homedir "$LIVE_GPG" --batch --import "$ROOT/packages/wired-keyring/wired.gpg"
+    fakeroot -- pacman-key --gpgdir "$LIVE_GPG" --lsign-key "$KEY"
+    touch "$LIVE_GPG/.ready"
 fi
 
 log "Building wired-install-gui"
@@ -281,7 +206,7 @@ GL="$CACHE/gui-link"
 rm -rf "$GL"
 mkdir -p "$GL/pkgconfig"
 for so in libudev.so.1 libinput.so.10 libxkbcommon.so.0 libfontconfig.so.1 libfreetype.so.6; do
-    ln -s "$LIVE_VOID/files/usr/lib/$so" "$GL/${so%%.so*}.so"
+    ln -s "$LIVE_ARCH/files/usr/lib/$so" "$GL/${so%%.so*}.so"
 done
 for pc in libudev:udev:3.2.14 libinput:input:1.31.3 xkbcommon:xkbcommon:1.13.2 fontconfig:fontconfig:2.18.4 freetype2:freetype:26.4.20; do
     IFS=: read -r name lib ver <<< "$pc"
@@ -340,140 +265,42 @@ fi
 if [ ! -d "$CACHE/keymaps" ]; then
     log "Compiling keyboard layouts"
     mkdir -p "$CACHE/keymaps"
-    for spec in us:qwerty/us us-intl:qwerty/us-intl.iso15 br-abnt2:qwerty/br-abnt2 \
-                br-latin1:qwerty/br-latin1 uk:qwerty/uk pt-latin1:qwerty/pt-latin1 es:qwerty/es \
+    for spec in us:qwerty/us us-intl:qwerty/us-acentos br-abnt2:qwerty/br-abnt2 \
+                br-latin1:qwerty/br-latin1-us uk:qwerty/uk pt-latin1:qwerty/pt-latin1 es:qwerty/es \
                 la-latin1:qwerty/la-latin1 it:qwerty/it de:qwertz/de-latin1 \
                 de-nodeadkeys:qwertz/de-latin1-nodeadkeys fr:azerty/fr-latin9 dvorak:dvorak/dvorak; do
-        loadkeys -b -q "/usr/share/keymaps/i386/${spec#*:}.kmap.gz" > "$CACHE/keymaps/${spec%%:*}.bmap"
+        src="/usr/share/kbd/keymaps/i386/${spec#*:}.map.gz"
+        if [ -f "$src" ]; then
+            loadkeys -b -q "$src" > "$CACHE/keymaps/${spec%%:*}.bmap"
+        else
+            echo "keymap: $src not found, skipping ${spec%%:*}"
+        fi
     done
 fi
 
 rm -rf "$WORK"
 
-# Wired's own repository: its public key in xbps' format (the file name is the key's MD5
-# fingerprint, computed like xbps does: over the ssh-rsa encoding) + its URL, for the ISO
-# (wired-install) and for wired-base (so key or URL changes reach installed systems)
-if [ -f repo/wired-repo.pub.pem ]; then
-    for tool in openssl ssh-keygen base64; do
-        command -v "$tool" >/dev/null || { echo "missing: $tool (needed for repo/wired-repo.pub.pem)"; exit 1; }
-    done
-    ( . repo/wired.conf
-      [ -n "${URL:-}" ] || { echo "repo/wired.conf: URL is empty"; exit 1; }
-      fp=$(ssh-keygen -i -m PKCS8 -f repo/wired-repo.pub.pem | ssh-keygen -l -E md5 -f - | awk '{print $2}')
-      fp=${fp#MD5:}
-      bits=$(openssl pkey -pubin -in repo/wired-repo.pub.pem -noout -text | sed -n 's/.*(\([0-9]*\) bit).*/\1/p')
-      who=$(printf '%s' "${SIGNED_BY:-Wired Linux}" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
-      mkdir -p "$WORK/wired-repo/keys"
-      cat > "$WORK/wired-repo/keys/$fp.plist" <<EOK
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>public-key</key>
-	<data>$(base64 -w0 repo/wired-repo.pub.pem)</data>
-	<key>public-key-size</key>
-	<integer>${bits:-4096}</integer>
-	<key>signature-by</key>
-	<string>$who</string>
-</dict>
-</plist>
-EOK
-      printf '%s\n' "${URL%/}" > "$WORK/wired-repo/url"
-      log "Wired repository: ${URL%/} (key $fp)"
-    )
-else
-    log "No repo/wired-repo.pub.pem: the Wired repository stays disabled (see README)"
-fi
-
 # -------------------------------------------------------------- packages ---
-# linux-wired: the kernel image (in its modules dir, like Arch) + modules; "preserve" keeps the
-# previous version's files on update, and its hooks run wired-kernel (packages/linux-wired/).
-# wired-base: Wired's own tools. Unsigned here; publishing re-indexes and signs them.
-XB="$CACHE/xbps-static"
-KPKGVER=$(make -C "$KSRC" -s kernelversion)
-KERNEL_REV=${KERNEL_REV:-$(sed -n "s/^$KPKGVER=//p" kernel/revisions 2>/dev/null | tail -n 1)}
-KPKG="linux-wired-${KPKGVER}_${KERNEL_REV:-1}"
+log "Building the Wired packages"
+mkdir -p "$PKGDEST" "$ROOT/out"
+KV=$(sed -n 's/^pkgver=//p' packages/linux-wired/PKGBUILD)
+KERNEL_REV=${KERNEL_REV:-$(sed -n "s/^$KV=//p" kernel/revisions 2>/dev/null | tail -n 1)}
 BASE_REV=${BASE_REV:-$(sed -n "s/^$VERSION_ID=//p" packages/wired-base/revisions 2>/dev/null | tail -n 1)}
-BPKG="wired-base-${VERSION_ID}_${BASE_REV:-1}"
-log "Packaging $KPKG and $BPKG"
-mkdir -p "$PKGS" "$WORK/pkg/linux" "$WORK/pkg/base"
-rm -f "$PKGS"/linux-wired-*.xbps "$PKGS"/wired-base-*.xbps "$PKGS"/*-repodata
-
-make -C "$KSRC" -s modules_install INSTALL_MOD_PATH="$WORK/pkg/linux/usr" INSTALL_MOD_STRIP=1 DEPMOD="$(command -v depmod)"
-rm -f "$WORK/pkg/linux/usr/lib/modules/$KVER/build" "$WORK/pkg/linux/usr/lib/modules/$KVER/source"
-install -m644 "$KSRC/arch/x86/boot/bzImage" "$WORK/pkg/linux/usr/lib/modules/$KVER/vmlinuz"
-install -m755 packages/linux-wired/INSTALL packages/linux-wired/REMOVE "$WORK/pkg/linux/"
-(cd "$PKGS" && "$XB/xbps-create" -q -A x86_64 -n "$KPKG" -p \
-    -s "Wired Linux kernel ($KVER): Linux stable with Wired's config" \
-    -D "wired-base>=${VERSION_ID}_1 dracut>=0 kmod>=0" \
-    -l GPL-2.0-only -H https://github.com/gregkh/linux "$WORK/pkg/linux")
-
-B="$WORK/pkg/base"
-install -Dm755 packages/wired-base/wired-kernel "$B/usr/bin/wired-kernel"
-install -Dm755 "$W_BIN"                         "$B/usr/local/bin/w"      # Void's procps-ng owns /usr/bin/w
-install -Dm755 overlay/usr/bin/fetch            "$B/usr/local/bin/fetch"
-install -Dm644 packages/wired-base/dracut.conf  "$B/usr/lib/dracut/dracut.conf.d/10-wired.conf"
-install -Dm644 packages/wired-base/profile.sh   "$B/etc/profile.d/wired.sh"
-install -Dm644 packages/wired-base/10-wired-ignore.conf "$B/usr/share/xbps.d/10-wired-ignore.conf"
-install -m755  packages/wired-base/INSTALL      "$B/INSTALL"
-install -Dm755 packages/wired-base/wired-snapshot "$B/usr/bin/wired-snapshot"
-install -Dm755 overlay/usr/bin/wifi             "$B/usr/local/bin/wifi"
-install -Dm755 packages/wired-base/wired-palette "$B/usr/bin/wired-palette"
-install -Dm644 packages/wired-base/palette      "$B/usr/share/wired/palette"
-install -Dm644 packages/wired-base/terminus-8x16.bin "$B/usr/share/wired/terminus-8x16.bin"
-install -Dm644 packages/wired-base/terminus-OFL.txt "$B/usr/share/wired/terminus-OFL.txt"
-install -Dm755 packages/wired-base/wired-wall   "$B/usr/bin/wired-wall"
-install -Dm644 design/logo/wired-mark.svg       "$B/usr/share/wired/wired-mark.svg"
-install -Dm644 design/logo/wired-mark-paper.svg "$B/usr/share/wired/wired-mark-paper.svg"
-install -Dm644 design/logo/wired-mark-large.txt "$B/usr/share/wired/wired-mark.txt"
-install -Dm644 packages/wired-base/fastfetch.jsonc "$B/etc/xdg/fastfetch/config.jsonc"
-install -Dm644 packages/wired-base/gdm-dconf    "$B/etc/dconf/db/gdm.d/10-wired"
-install -Dm644 packages/wired-base/gdm-dconf-profile "$B/etc/dconf/profile/gdm"
-mkdir -p "$B/usr/share/backgrounds/wired"
-for v in field light; do
-    WIRED_MARK=design/logo/wired-mark.svg sh packages/wired-base/wired-wall 3840x2160 "$v" -o "$B/usr/share/backgrounds/wired/$v.svg" >/dev/null
+export KERNEL_REV BASE_REV PKGDEST SRCDEST="$CACHE"
+for p in linux-wired wired-base wired-keyring; do
+    ( cd "packages/$p" && makepkg -f --nodeps --noconfirm )
 done
-install -Dm644 packages/wired-base/90_wired.gschema.override "$B/usr/share/glib-2.0/schemas/90_wired.gschema.override"
-install -Dm644 packages/wired-base/wired-backgrounds.xml "$B/usr/share/gnome-background-properties/wired.xml"
-install -Dm644 packages/wired-base/wired-wallpaper.js "$B/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/wired-wallpaper.js"
-install -Dm755 packages/wired-base/wired-wallpaper-xfce "$B/usr/libexec/wired/wallpaper-xfce"
-install -Dm644 packages/wired-base/wired-wallpaper-xfce.desktop "$B/etc/xdg/autostart/wired-wallpaper-xfce.desktop"
-printf ' WIRED LINUX %s %s\n \\n  \xc2\xb7  \\l  \xc2\xb7  kernel \\r\n\n' "$VERSION_ID" "$(printf '%s' "$CODENAME" | tr '[:lower:]' '[:upper:]')" > "$WORK/issue"
-install -Dm644 "$WORK/issue"                    "$B/usr/lib/wired/issue"
-# elogind only as a runit service: D-Bus activation asks runit, greetd waits for elogind
-install -Dm644 packages/wired-base/login1.service "$B/etc/dbus-1/system-services/org.freedesktop.login1.service"
-install -Dm644 packages/wired-base/core-services.sh "$B/etc/runit/core-services/90-wired.sh"
-# runit services (enabled by wired-install as needed); their state lives in /run, like Void's
-# (wired-greetd keeps greetd's names: it replaces Void's greetd service, see its run script)
-for sv in wired-greetd wired-sddm wired-zram wired-wifi; do
-    for f in packages/wired-base/sv/$sv/*; do
-        if [ -f "$f" ]; then install -Dm755 "$f" "$B/etc/sv/$sv/${f##*/}"; fi
-    done
-    state=$sv
-    if [ "$sv" = wired-greetd ]; then state=greetd; fi
-    if [ "$sv" = wired-sddm ]; then state=sddm; fi
-    ln -sf "/run/runit/supervise.$state" "$B/etc/sv/$sv/supervise"
+for f in "$PKGDEST"/*.pkg.tar.zst; do
+    [ -f "$f.sig" ] || gpg --batch --yes --default-key "$KEY" --detach-sign "$f"
 done
-install -Dm755 packages/wired-base/sv/wired-greetd/log/run "$B/etc/sv/wired-greetd/log/run"
-ln -sf /run/runit/supervise.greetd-log "$B/etc/sv/wired-greetd/log/supervise"
-install -Dm755 packages/wired-base/sv/wired-sddm/log/run "$B/etc/sv/wired-sddm/log/run"
-ln -sf /run/runit/supervise.sddm-log "$B/etc/sv/wired-sddm/log/supervise"
-chmod 644 "$B/etc/sv/wired-zram/conf"
-printf 'NAME="Wired Linux"\nVERSION_ID=%s\nVERSION_CODENAME=%s\nBASE="Void Linux (glibc)"\n' "$VERSION_ID" "$VERSION_CODENAME" > "$B/usr/lib/wired-release"
-# /etc/os-release (what fastfetch & co. read) is Wired's: wired-base keeps it there (INSTALL and
-# at every boot), Void's base-files doesn't extract its own (noextract in 10-wired-ignore.conf)
-install -d "$B/usr/lib/wired"
-sed -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" -e "s/^VERSION=.*/VERSION=\"$VERSION\"/" overlay/etc/os-release > "$B/usr/lib/wired/os-release"
-if [ -f "$WORK/wired-repo/url" ]; then
-    install -Dm644 -t "$B/var/db/xbps/keys" "$WORK"/wired-repo/keys/*.plist
-    printf '# The Wired Linux repository (wired-base; signed, key in /var/db/xbps/keys)\nrepository=%s\n' \
-        "$(cat "$WORK/wired-repo/url")" > "$B/usr/share/xbps.d/20-wired-repo.conf"
-fi
-(cd "$PKGS" && "$XB/xbps-create" -q -A x86_64 -n "$BPKG" \
-    -s "Wired Linux base: w, fetch, wired-kernel, wired-snapshot, wifi, services, xbps settings" \
-    -D "dracut>=0" -F "/etc/sv/wired-zram/conf /etc/xdg/fastfetch/config.jsonc" \
-    -l MIT -H https://repo.lainiwakura.cc "$B")
-"$XB/xbps-rindex" -a "$PKGS"/*.xbps >/dev/null
+KPKG=$(ls "$PKGDEST"/linux-wired-*.pkg.tar.zst | tail -n 1)
+rm -rf "$WORK/kernel-pkg"
+mkdir -p "$WORK/kernel-pkg"
+bsdtar -xf "$KPKG" -C "$WORK/kernel-pkg"
+KVER=$(ls "$WORK/kernel-pkg/usr/lib/modules" | head -n 1)
+VMLINUZ="$WORK/kernel-pkg/usr/lib/modules/$KVER/vmlinuz"
+log "Kernel $KVER"
+
 mkdir -p "$WORK/rootfs" "$WORK/iso/boot/grub" "$ROOT/out"
 
 # ---------------------------------------------------------------- rootfs ---
@@ -481,6 +308,7 @@ R="$WORK/rootfs"
 log "Building root filesystem"
 mkdir -p "$R"/{bin,sbin,usr/bin,usr/sbin,etc,proc,sys,dev,tmp,run,root,var/log,mnt}
 chmod 1777 "$R/tmp"
+ln -sfn usr/lib "$R/lib"
 cp -a overlay/. "$R/"
 sed -i -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" -e "s/^VERSION=.*/VERSION=\"$VERSION\"/" "$R/etc/os-release"
 # scripts must stay executable even if a copy of the repo lost the bits (init can't run rcS)
@@ -488,7 +316,7 @@ chmod 755 "$R/etc/init.d/rcS" "$R/etc/init.d/rcK"
 for f in overlay/usr/bin/*; do chmod 755 "$R/usr/bin/${f##*/}"; done
 install -Dm755 packages/wired-base/wired-palette "$R/usr/bin/wired-palette"
 install -Dm644 packages/wired-base/palette      "$R/usr/share/wired/palette"
-install -m644 "$WORK/issue"                     "$R/etc/issue"
+printf ' WIRED LINUX %s %s\n \\n  \xc2\xb7  \\l  \xc2\xb7  kernel \\r\n\n' "$VERSION_ID" "$(printf '%s' "$CODENAME" | tr '[:lower:]' '[:upper:]')" > "$R/etc/issue"
 
 cp "$(command -v busybox)" "$R/bin/busybox"
 for applet in $("$R/bin/busybox" --list-full); do
@@ -507,57 +335,67 @@ install -Dm755 "$CACHE/limine-tool"     "$R/usr/sbin/limine"
 install -Dm755 "$CACHE/mke2fs"          "$R/usr/sbin/mke2fs"
 ln -sf mke2fs                           "$R/usr/sbin/mkfs.ext4"
 install -Dm644 "$CACHE/mke2fs.conf"     "$R/etc/mke2fs.conf"
-install -Dm755 "$W_BIN"                 "$R/usr/bin/w"          # replaces busybox's 'w'
-for x in xbps-install xbps-query xbps-remove; do      # each is ~7 MB static; ship only these
-    install -Dm755 "$CACHE/xbps-static/$x" "$R/usr/bin/$x"
-done
-# Void's repository signing keys (xbps won't trust unknown keys non-interactively)
-install -d "$R/var/db/xbps/keys"
-install -m644 "$CACHE"/void-keys/*.plist "$R/var/db/xbps/keys/"
-# Wired's own repository (key + URL prepared above, before packaging)
-if [ -f "$WORK/wired-repo/url" ]; then
-    install -m644 "$WORK"/wired-repo/keys/*.plist "$R/var/db/xbps/keys/"
-    printf 'URL=%s\n' "$(cat "$WORK/wired-repo/url")" > "$R/etc/wired-repo.conf"
-fi
-# CA bundle for HTTPS mirrors: only the Mozilla set, never the build machine's local CAs
+install -Dm755 "$W_BIN"                 "$R/usr/bin/w"
+# CA bundle for HTTPS mirrors (Arch's generated Mozilla bundle)
 mkdir -p "$R/etc/ssl/certs"
-cat /usr/share/ca-certificates/mozilla/*.crt > "$R/etc/ssl/certs/ca-certificates.crt"
-# Wired's packages for wired-install (a local, unsigned repository: kernel + tools)
+cp -L /etc/ssl/certs/ca-certificates.crt "$R/etc/ssl/certs/ca-certificates.crt"
+# Wired's packages for wired-install (a local, signed repository: kernel + tools)
 install -d "$R/usr/lib/wired/repo"
-cp "$PKGS"/*.xbps "$PKGS"/x86_64-repodata "$R/usr/lib/wired/repo/"
-# kernel modules (stripped) + depmod's index; the live system loads them with BusyBox
-# modprobe, wired-install copies them to the installed system for udev and dracut
-make -C "$KSRC" -s modules_install INSTALL_MOD_PATH="$R" INSTALL_MOD_STRIP=1 DEPMOD="$(command -v depmod)"
-rm -f "$R/lib/modules/$KVER/build" "$R/lib/modules/$KVER/source"
+cp "$PKGDEST"/*.pkg.tar.zst "$PKGDEST"/*.pkg.tar.zst.sig "$R/usr/lib/wired/repo/"
+( cd "$R/usr/lib/wired/repo" && repo-add -s -k "$KEY" wired.db.tar.gz ./*.pkg.tar.zst >/dev/null )
+# the kernel package: modules for udev and the installer's dracut, vmlinuz on the ISO
+bsdtar -xf "$KPKG" -C "$R"
+# the live keyring (Arch + Wired) and pacman.conf: Arch mirrors, then the ISO's [wired] repo
+mkdir -p "$R/etc/pacman.d" "$R/var/lib/pacman" "$R/var/cache/pacman/pkg"
+cp -a "$LIVE_GPG" "$R/etc/pacman.d/gnupg"
+rm -f "$R/etc/pacman.d/gnupg/.ready"
+{
+    printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n\n'
+    for repo in core extra; do
+        printf '[%s]\nServer = %s/$repo/os/$arch\n\n' "$repo" "${MIRROR%/}"
+    done
+    printf '[wired]\nServer = file:///usr/lib/wired/repo\n'
+} > "$R/etc/pacman.conf"
+mkdir -p "$R/var/lib/pacman/sync"
+cp -L "$R/usr/lib/wired/repo/wired.db" "$R/var/lib/pacman/sync/wired.db"
 # GPU firmware: the built-in amdgpu driver reads it from here at boot (the initramfs
 # is unpacked before drivers probe); wired-install copies what the GPU used
-mkdir -p "$R/lib/firmware"
-cp -r "$CACHE/fw/amdgpu" "$R/lib/firmware/"
-install -m644 "$CACHE/fw/LICENSE.amdgpu" "$R/lib/firmware/LICENSE.amdgpu"
+mkdir -p "$R/usr/lib/firmware"
+cp -r "$CACHE/fw/amdgpu" "$R/usr/lib/firmware/"
+install -m644 "$CACHE/fw/LICENSE.amdgpu" "$R/usr/lib/firmware/LICENSE.amdgpu"
 
-# Void programs (fetched above) + the libraries they need, found through their ELF NEEDED
+# Arch programs (fetched above) + the libraries they need, found through their ELF NEEDED
 # entries. They replace BusyBox's applets of the same name; glibc's loader is reached through
 # /lib64 like on any x86_64 system.
-LV="$LIVE_VOID/files"
+LA="$LIVE_ARCH/files"
 mkdir -p "$R/usr/lib"
 ln -sfn usr/lib "$R/lib64"
 ln -sfn lib "$R/usr/lib64"
 live_deps() {
-    local so
+    local so d found
     for so in $(readelf -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p'); do
-        [ -e "$R/usr/lib/$so" ] && continue
-        [ -e "$LV/usr/lib/$so" ] || { echo "live system: $so (needed by ${1##*/}) isn't in the Void packages"; exit 1; }
-        cp -L "$LV/usr/lib/$so" "$R/usr/lib/$so"
-        live_deps "$R/usr/lib/$so"
+        found=
+        for d in usr/lib usr/lib/systemd; do
+            if [ -e "$R/$d/$so" ]; then found=1; break; fi
+            [ -e "$LA/$d/$so" ] || continue
+            mkdir -p "$R/$d"
+            cp -L "$LA/$d/$so" "$R/$d/$so"
+            live_deps "$R/$d/$so"
+            found=1
+            break
+        done
+        [ -n "$found" ] || { echo "live system: $so (needed by ${1##*/}) isn't in the Arch packages"; exit 1; }
     done
 }
+install -Dm755 "$LA/usr/bin/pacman" "$R/usr/bin/pacman"
+live_deps "$R/usr/bin/pacman"
 for prog in wpa_supplicant wpa_cli wpa_passphrase iw cryptsetup mkfs.btrfs btrfs \
-            sfdisk fdisk cfdisk lsblk blkid wipefs findmnt; do
+            sfdisk fdisk cfdisk lsblk blkid wipefs findmnt gpg; do
     src=
     for d in usr/bin usr/sbin; do
-        if [ -f "$LV/$d/$prog" ]; then src="$LV/$d/$prog"; break; fi
+        if [ -f "$LA/$d/$prog" ]; then src="$LA/$d/$prog"; break; fi
     done
-    [ -n "$src" ] || { echo "live system: $prog isn't in the Void packages ($LIVE_VOID_PKGS)"; exit 1; }
+    [ -n "$src" ] || { echo "live system: $prog isn't in the Arch packages ($LIVE_ARCH_PKGS)"; exit 1; }
     for d in bin sbin usr/bin usr/sbin; do rm -f "$R/$d/$prog"; done    # BusyBox's applet
     install -m755 "$src" "$R/usr/bin/$prog"
     live_deps "$R/usr/bin/$prog"
@@ -566,17 +404,17 @@ install -Dm755 "$GUI" "$R/usr/bin/wired-install-gui"
 strip "$R/usr/bin/wired-install-gui"
 live_deps "$R/usr/bin/wired-install-gui"
 for so in libudev.so.1 libinput.so.10 libxkbcommon.so.0; do
-    cp -L "$LV/usr/lib/$so" "$R/usr/lib/$so"
+    cp -L "$LA/usr/lib/$so" "$R/usr/lib/$so"
     live_deps "$R/usr/lib/$so"
 done
-for prog in udevd udevadm; do
-    install -m755 "$LV/usr/bin/$prog" "$R/usr/bin/$prog"
-    live_deps "$R/usr/bin/$prog"
-done
+install -Dm755 "$LA/usr/lib/systemd/systemd-udevd" "$R/usr/lib/systemd/systemd-udevd"
+live_deps "$R/usr/lib/systemd/systemd-udevd"
+install -Dm755 "$LA/usr/bin/udevadm" "$R/usr/bin/udevadm"
+live_deps "$R/usr/bin/udevadm"
 mkdir -p "$R/usr/lib/udev" "$R/etc/udev"
-cp -a "$LV/usr/lib/udev/." "$R/usr/lib/udev/"
-rm -rf "$R/usr/lib/udev/rules.d/80-net-name-slot.rules" "$R/usr/lib/udev/hwdb.d" "$R"/usr/lib/udev/libinput-fuzz-*
-cp -a "$LV/etc/udev/." "$R/etc/udev/" 2>/dev/null || true
+cp -a "$LA/usr/lib/udev/." "$R/usr/lib/udev/"
+rm -rf "$R/usr/lib/udev/hwdb.d" "$R"/usr/lib/udev/libinput-fuzz-*
+cp -a "$LA/etc/udev/." "$R/etc/udev/" 2>/dev/null || true
 for f in "$R"/usr/lib/udev/*; do
     if [ -f "$f" ] && [ -x "$f" ]; then live_deps "$f"; fi
 done
@@ -593,24 +431,24 @@ unzip -joq "$OVERPASS" -d "$R/usr/share/fonts/overpass" \
     Overpass-3.0.5/webfonts/overpass-mono-webfont/overpass-mono-regular.ttf \
     Overpass-3.0.5/webfonts/overpass-mono-webfont/overpass-mono-semibold.ttf \
     Overpass-3.0.5/LICENSE.md
-cp -a "$LV/usr/share/xkeyboard-config-2" "$R/usr/share/"
+cp -a "$LA/usr/share/X11/xkb" "$R/usr/share/X11/"
 mkdir -p "$R/usr/share/X11/locale/en_US.UTF-8"
 for f in compose.dir locale.alias locale.dir en_US.UTF-8/Compose; do
-    install -m644 "$LV/usr/share/X11/locale/$f" "$R/usr/share/X11/locale/$f"
+    install -m644 "$LA/usr/share/X11/locale/$f" "$R/usr/share/X11/locale/$f"
 done
-ln -sfn /usr/share/xkeyboard-config-2 "$R/usr/share/X11/xkb"
-cp -a "$LV/usr/share/libinput" "$R/usr/share/"
-cp -a "$LV/etc/fonts" "$R/etc/"
-cp -a "$LV/usr/share/fontconfig" "$R/usr/share/"
-install -m644 "$LV/usr/share/fonts/TTF/DejaVuSansMono.ttf" "$R/usr/share/fonts/dejavu/"
+cp -a "$LA/usr/share/libinput" "$R/usr/share/"
+cp -a "$LA/etc/fonts" "$R/etc/"
+cp -a "$LA/usr/share/fontconfig" "$R/usr/share/"
+f=$(find "$LA/usr/share/fonts" -name DejaVuSansMono.ttf | head -n 1)
+if [ -n "$f" ]; then install -m644 "$f" "$R/usr/share/fonts/dejavu/"; fi
 mkdir -p "$R/usr/share/wired"
-gzip -dc "$LV/usr/share/kbd/consolefonts/ter-v16n.psf.gz" > "$R/usr/share/wired/ter-v16n.psf"
+gzip -dc "$LA/usr/share/kbd/consolefonts/ter-v16n.psf.gz" > "$R/usr/share/wired/ter-v16n.psf"
 install -m644 packages/wired-base/terminus-OFL.txt "$R/usr/share/wired/terminus-OFL.txt"
 # glibc's loader (libc.so.6 names it as NEEDED, so it's in /usr/lib already)
-[ -e "$R/usr/lib/ld-linux-x86-64.so.2" ] || cp -L "$LV/usr/lib/ld-linux-x86-64.so.2" "$R/usr/lib/"
+[ -e "$R/usr/lib/ld-linux-x86-64.so.2" ] || cp -L "$LA/usr/lib/ld-linux-x86-64.so.2" "$R/usr/lib/"
 # terminal descriptions for cfdisk (ncurses)
 for t in l/linux v/vt100 v/vt102 v/vt220 x/xterm x/xterm-256color s/screen s/screen-256color; do
-    if [ -f "$LV/usr/share/terminfo/$t" ]; then install -Dm644 "$LV/usr/share/terminfo/$t" "$R/usr/share/terminfo/$t"; fi
+    if [ -f "$LA/usr/share/terminfo/$t" ]; then install -Dm644 "$LA/usr/share/terminfo/$t" "$R/usr/share/terminfo/$t"; fi
 done
 mkdir -p "$R/etc/wpa_supplicant" "$R/run"
 
@@ -685,7 +523,7 @@ fakeroot -- sh -c "
     mknod -m 666 '$R/dev/null'    c 1 3
     cd '$R' && find . | cpio -o -H newc --quiet
 " | gzip -9 > "$WORK/iso/boot/initrd.gz"
-cp "$KSRC/arch/x86/boot/bzImage" "$WORK/iso/boot/vmlinuz"
+cp "$VMLINUZ" "$WORK/iso/boot/vmlinuz"
 
 # ------------------------------------------------------------------ GRUB ---
 mkdir -p "$WORK/iso/boot/grub/themes/wired"
@@ -732,7 +570,7 @@ log "Creating ISO"
 grub-mkrescue -o "$ISO" "$WORK/iso" -- -volid WIRED_LINUX 2>/dev/null
 
 log "Done: $ISO ($(du -h "$ISO" | cut -f1), kernel $KVER)"
-log "Packages to publish: $PKGS ($KPKG, $BPKG)"
+log "Packages to publish: $PKGDEST"
 
 if [ "${1:-}" = run ]; then
     exec qemu-system-x86_64 -m 1G -cdrom "$ISO" -nic user,model=e1000 \

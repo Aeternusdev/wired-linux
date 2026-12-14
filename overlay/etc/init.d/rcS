@@ -39,8 +39,9 @@ find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u |
 # keyboards and mice must work even if an alias didn't resolve
 for m in usbhid hid_generic psmouse; do modprobe -q "$m" 2>/dev/null; done
 
-if [ -x /usr/bin/udevd ]; then
-    udevd --daemon
+if [ -x /usr/lib/systemd/systemd-udevd ]; then
+    mkdir -p /run/udev
+    /usr/lib/systemd/systemd-udevd --daemon
     udevadm trigger --action=add --type=subsystems
     udevadm trigger --action=add --type=devices
     udevadm settle --timeout=10

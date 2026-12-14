@@ -13,7 +13,8 @@ RAM=${RAM:-4G}
 CPUS=${CPUS:-4}
 DISK=${DISK:-disk.img}
 OVMF=${OVMF:-/usr/share/ovmf/OVMF.fd}
-[ -f "$OVMF" ] || { echo "missing $OVMF (sudo apt install ovmf)"; exit 1; }
+[ -f "$OVMF" ] || OVMF=/usr/share/edk2/x64/OVMF.4m.fd
+[ -f "$OVMF" ] || { echo "missing OVMF firmware (install edk2-ovmf)"; exit 1; }
 
 case "${1:-}" in
     new) rm -f "$DISK"; truncate -s 20G "$DISK"; set -- iso ;;

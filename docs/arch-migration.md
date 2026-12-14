@@ -48,7 +48,7 @@ first time on it.
 | Void (1.x) | Arch (2.0) |
 | --- | --- |
 | `xbps-install -S -r /mnt base-system` | `pacman --root /mnt -Sy base`, pacstrap-style with the API filesystems mounted |
-| static xbps built in `build.sh` | `pacman-static`, prebuilt or built pinned like xbps is now |
+| static xbps built in `build.sh` | Arch's `pacman` and the libraries it needs, copied into the live system |
 | Void keys in `/var/db/xbps/keys` | `archlinux-keyring` + `wired-keyring`, `pacman-key --init/--populate` |
 | `.xbps` + `xbps-create` | PKGBUILD + `makepkg` in an Arch container |
 | `xbps-rindex` + RSA key | `repo-add -s` + GPG key |
@@ -101,19 +101,22 @@ first time on it.
 
 All in `build.sh`.
 
-- [ ] Replace the static xbps step with `pacman-static`, pinned, hash checked
-- [ ] Ship `archlinux-keyring` on the ISO. The live needs `gnupg` for `pacman-key`
-- [ ] `LIVE_VOID_PKGS` becomes `LIVE_ARCH_PKGS`, fetched with `pacman-static -Sw` from an Arch
+- [x] Replace the static xbps step with Arch's own `pacman` and the libraries it needs (no
+      static binary), copied into the live system with the other Arch programs
+- [x] Ship the pacman keyring on the ISO: `archlinux-keyring` plus Wired's key. The live has
+      `gnupg`
+- [x] `LIVE_VOID_PKGS` becomes `LIVE_ARCH_PKGS`, fetched with `pacman -Sw` from an Arch
       mirror: `wpa_supplicant iw cryptsetup btrfs-progs util-linux ncurses libinput
-      libxkbcommon xkeyboard-config fontconfig ttf-dejavu terminus-font libx11 gnupg`
-- [ ] `/usr/lib/wired/repo` on the ISO becomes a pacman repo (`wired.db`) with `linux-wired`,
-      `wired-base` and `wired-keyring`
+      libxkbcommon xkeyboard-config fontconfig ttf-dejavu terminus-font libx11 gnupg pacman
+      systemd`
+- [x] `/usr/lib/wired/repo` on the ISO becomes a signed pacman repo (`wired.db`) with
+      `linux-wired`, `wired-base` and `wired-keyring`
 
 ### udev on the live system
 
 Void had `eudev`. Arch only has udev inside `systemd`.
 
-- [ ] Extract `systemd-udevd`, `udevadm`, `libudev` and `libsystemd-shared` from the `systemd`
+- [x] Extract `systemd-udevd`, `udevadm`, `libudev` and `libsystemd-shared` from the `systemd`
       package and start udevd from `rcS`. It works without systemd as PID 1
 
 If this gets ugly, that's the argument for archiso.
