@@ -6,6 +6,9 @@ unsafe extern "C" {
     fn geteuid() -> u32;
 }
 
+const WATCH: &[&str] =
+    &["linux-wired", "systemd", "glibc", "mesa", "vulkan-radeon", "vulkan-intel", "nvidia-utils"];
+
 struct Out {
     color: bool,
 }
@@ -134,6 +137,10 @@ impl Pacman {
 
     fn cache_clean(&self) -> bool {
         self.sync && self.count('c') == 1 && self.targets.is_empty()
+    }
+
+    fn reboot_notice(&self) -> bool {
+        !self.root && !self.query && (self.sync || self.upgrade)
     }
 }
 
@@ -281,6 +288,36 @@ fn pacnew(out: &Out) -> ExitCode {
     ExitCode::from(127)
 }
 
+fn versions() -> Vec<(String, String)> {
+    let mut cmd = Command::new("pacman");
+    cmd.arg("-Q").args(WATCH);
+    let Ok(o) = cmd.output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            Some((it.next()?.to_string(), it.next()?.to_string()))
+        })
+        .collect()
+}
+
+fn changed(before: &[(String, String)], after: &[(String, String)]) -> Vec<String> {
+    after
+        .iter()
+        .filter(|(n, v)| before.iter().any(|(bn, bv)| bn == n && bv != v))
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+fn reboot_notice(before: &[(String, String)], out: &Out) {
+    let list = changed(before, &versions());
+    if !list.is_empty() {
+        out.step(&format!("Reboot to use the new {}", list.join(", ")));
+    }
+}
+
 fn after_transaction(p: &Pacman, out: &Out) {
     if p.query || p.deptest {
         return;
@@ -383,11 +420,16 @@ fn main() -> ExitCode {
         }
     }
 
+    let watch = p.reboot_notice();
+    let before = if watch { versions() } else { Vec::new() };
     let mut cmd = pacman_cmd(sudo);
     cmd.args(&args);
     let (code, ok) = run(cmd, "pacman", &out);
     if ok {
         after_transaction(&p, &out);
+        if watch {
+            reboot_notice(&before, &out);
+        }
     }
     code
 }
@@ -452,5 +494,28 @@ mod tests {
         assert!(p(&["-Sc"]).cache_clean());
         assert!(!p(&["-Scc"]).cache_clean());
         assert!(!p(&["-Sc", "nvim"]).cache_clean());
+    }
+
+    #[test]
+    fn reboot_notice_when_upgrading() {
+        assert!(p(&["-Syu"]).reboot_notice());
+        assert!(p(&["-U", "pkg.tar.zst"]).reboot_notice());
+        assert!(!p(&["-Q"]).reboot_notice());
+        assert!(!p(&["-Syu", "--root", "/mnt"]).reboot_notice());
+    }
+
+    #[test]
+    fn changed_versions() {
+        let before = vec![
+            ("linux-wired".to_string(), "7.3-1".to_string()),
+            ("glibc".to_string(), "2.42-1".to_string()),
+        ];
+        let after = vec![
+            ("linux-wired".to_string(), "7.3-2".to_string()),
+            ("glibc".to_string(), "2.42-1".to_string()),
+            ("mesa".to_string(), "1-1".to_string()),
+        ];
+        assert_eq!(changed(&before, &after), vec!["linux-wired".to_string()]);
+        assert!(changed(&before, &before).is_empty());
     }
 }

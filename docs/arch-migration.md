@@ -272,7 +272,7 @@ clash with pacman's flags.
       command (`w -Syu pkg`). `--force-partial` for people who know
 - [ ] News: before `-Syu`, read Arch's news feed and Wired's, show what's newer than the last
       full upgrade in `/var/log/pacman.log`, and ask to continue. `w news` shows them anytime
-- [ ] Reboot notice when `linux-wired`, `systemd`, `glibc` or the GPU stack were upgraded
+- [x] Reboot notice when `linux-wired`, `systemd`, `glibc` or the GPU stack were upgraded
 
 ### Snapshots and kernels
 
@@ -282,9 +282,9 @@ clash with pacman's flags.
 
 ### Upkeep
 
-- [ ] `.pacnew` files listed after every transaction; `w pacnew` walks through them with
+- [x] `.pacnew` files listed after every transaction; `w pacnew` walks through them with
       `pacdiff` (from `pacman-contrib`)
-- [ ] `w -Sc` keeps the last 2 versions (`paccache -rk2`) instead of pacman's default
+- [x] `w -Sc` keeps the last 2 versions (`paccache -rk2`) instead of pacman's default
 - [ ] `w doctor`: failed units, `.pacnew` files, orphans, ESP and cache space, keyring age,
       whether the Wired repo is reachable. Output can be pasted into the hardware issue template
 - [ ] `--print` keeps working and shows the pacman commands
