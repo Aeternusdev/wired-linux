@@ -3,6 +3,43 @@
 Newest first. `./build.sh release` ships the section for the version being released, so write
 it before releasing.
 
+## 2.0rc1 (Girls)
+
+Wired moves from Void Linux to Arch Linux: systemd instead of runit, pacman instead of xbps,
+and all of Arch's packages. The kernel, both installers, Limine, Btrfs snapshots and `w` stay.
+**1.x can't upgrade to this with `w -Syu`:** back up `/home` and reinstall.
+
+- Base: Arch's `base`, `core`/`extra` (and `multilib` with Steam) from Arch's mirrors, plus
+  Wired's own signed pacman repository, `[wired]`, with `linux-wired`, `wired-base` and
+  `wired-keyring`.
+- Kernel: `linux-wired` is Linux 7.3, built from Linus' tree with Wired's config, as a PKGBUILD.
+  Two pacman hooks keep the previous kernel bootable across upgrades.
+- `w` runs pacman. pacman's flags pass straight through, and `w` adds: no partial upgrades,
+  keyrings updated first, Arch's and Wired's news before an upgrade, the snapshot and rollback
+  command after it, a reboot notice, `.pacnew` files (`w pacnew`), `w -Sc` keeping 2 versions,
+  `w news`, `w kernel`, `w rollback` and `w doctor`. It now lives in `/usr/lib/wired/bin/w`.
+- Snapshots: a pacman hook snapshots `/` before every transaction on Btrfs, so a plain
+  `pacman -Syu` is covered too.
+- Installer: installs Arch's base with pacman, like pacstrap. Firmware follows the hardware
+  (Realtek's network firmware always, the rest by GPU and Wi-Fi card) and the CPU's microcode
+  goes in the initramfs. Services are systemd units, the user only joins `wheel`, and Arch's
+  mirrors replace Void's in the mirror list (`geo.mirror.pkgbuild.com` by default).
+- Network without NetworkManager (Sway, labwc, console): systemd-networkd and systemd-resolved.
+  Wi-Fi starts from a udev rule as `wired-wifi@<interface>.service`.
+- Swap: zram through `zram-generator`.
+- Desktops: PipeWire runs as systemd user services; Sway and labwc log in through greetd with
+  tuigreet, as before. Bluetooth is enabled.
+- Manual install: `wired-strap` bootstraps Arch's base with pacman and picks firmware and
+  microcode like the installer.
+- Live system: still BusyBox, now with Arch's pacman, gnupg and systemd's udev, and the Arch
+  and Wired keyrings.
+- Website: the package search covers Arch's `core`, `extra` and `multilib` and Wired's repository.
+- Building needs an Arch Linux host now (pacman, makepkg, repo-add).
+
+Tested in QEMU: console installs (UEFI and BIOS, ext4, Btrfs, LUKS, every swap kind, no network)
+and the graphical installer with GNOME. KDE Plasma, Xfce, Sway, labwc, Steam and real hardware
+haven't been tried on 2.0 yet: reports welcome.
+
 ## 1.0rc2 (Weird)
 
 Fixes for 1.0rc1, plus codenames. Update with `w -Syu`; Plasma installs pick up the SDDM fix on

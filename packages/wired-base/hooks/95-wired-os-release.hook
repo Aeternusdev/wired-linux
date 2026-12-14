@@ -1,0 +1,13 @@
+# Wired Linux (wired-base): `filesystem` puts Arch's os-release back on every upgrade; this puts
+# Wired's back after it.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = filesystem
+Target = wired-base
+
+[Action]
+Description = Keeping Wired's os-release...
+When = PostTransaction
+Exec = /bin/sh -c 'rm -f /etc/os-release && cp /usr/lib/wired/os-release /etc/os-release'

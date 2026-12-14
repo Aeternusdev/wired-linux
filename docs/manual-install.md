@@ -3,8 +3,8 @@
 `wired-install` does all of this for you. This guide is for doing it yourself from the live
 shell, the way Arch or Gentoo are installed: you decide the partitions, the filesystems and
 what goes in. The live system has the tools: `cfdisk`/`fdisk`/`sfdisk`, `mkfs.ext4`,
-`mkfs.btrfs`, `mkdosfs`, `cryptsetup`, `lsblk`, `blkid`, and Wired's own `wired-strap`,
-`wired-fstab`, `wired-chroot` and `wired-boot` (each one has `--help`).
+`mkfs.btrfs`, `mkdosfs`, `cryptsetup`, `lsblk`, `blkid`, `pacman` and Wired's own
+`wired-strap`, `wired-fstab`, `wired-chroot` and `wired-boot` (each one has `--help`).
 
 The examples use `/dev/sda`; NVMe disks are `/dev/nvme0n1` with partitions `/dev/nvme0n1p1`...
 Check with `lsblk` first: everything on the disk you partition is lost.
@@ -16,7 +16,7 @@ A cable works on its own. For Wi-Fi:
 ```sh
 wifi                     # networks in range
 wifi connect "Home"      # asks for the password
-ping -c 3 voidlinux.org
+ping -c 3 archlinux.org
 ```
 
 ## 1. Partitions
@@ -73,7 +73,6 @@ instead of `/dev/sda3` in either recipe above.
 
 ```sh
 modprobe dm_crypt
-export DM_DISABLE_UDEV=1          # the live system has no udev
 cryptsetup luksFormat --type luks2 /dev/sda3
 cryptsetup open /dev/sda3 wired-root
 mkfs.ext4 -L wired /dev/mapper/wired-root
@@ -95,13 +94,14 @@ Swap is optional: zram needs nothing now (step 5). A swap file on ext4:
 ## 3. The base system
 
 ```sh
-wired-strap /mnt                 # base-system, linux-wired, wired-base, dracut, firmware
+wired-strap /mnt                 # Arch's base, linux-wired, wired-base, dracut, keyrings, firmware
 wired-strap /mnt nvim git htop   # ...or with more packages
 ```
 
-It installs Void's `base-system` from the mirror (`MIRROR=...` picks another), the firmware this
-machine needs, `btrfs-progs` or `cryptsetup` when the root needs them, `wpa_supplicant`, and
-Wired's kernel and tools from the ISO. Desktops come later, with `w`.
+It installs Arch's `base` from the mirror (`MIRROR=https://...` picks another), the firmware this
+machine needs, `btrfs-progs` or `cryptsetup` when the root needs them, Wired's kernel and tools
+from the live system's repository, and initializes the new system's pacman keyring. Desktops
+come later, with `w`.
 
 ## 4. fstab
 
@@ -124,21 +124,30 @@ useradd -m -G wheel,audio,video,input lain && passwd lain
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel
 echo wired > /etc/hostname
 ln -sf /usr/share/zoneinfo/America/Sao_Paulo /etc/localtime
-echo 'KEYMAP="br-abnt2"' >> /etc/rc.conf     # console layout (us by default)
-echo 'KEYMAP=br-abnt2' > /etc/vconsole.conf   # ...and at the LUKS passphrase prompt
-echo 'LANG=en_US.UTF-8' > /etc/locale.conf    # + uncomment it in /etc/default/libc-locales,
-xbps-reconfigure -f glibc-locales             #   then generate it
+hwclock --systohc
+echo 'en_US.UTF-8 UTF-8' >> /etc/locale.gen && locale-gen
+echo 'LANG=en_US.UTF-8' > /etc/locale.conf
+echo 'KEYMAP=br-abnt2' > /etc/vconsole.conf  # console layout (us by default)
 
-# services (runit): network, consoles, swap in RAM, Wi-Fi without NetworkManager
-for s in dhcpcd agetty-tty1 agetty-tty2 wired-zram wired-wifi; do
-    ln -s /etc/sv/$s /etc/runit/runsvdir/default/
-done
+# services: network (cable + Wi-Fi), consoles, zram (zram-generator reads its config)
+systemctl enable systemd-networkd systemd-resolved wired-setup
+ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+systemctl enable wpa_supplicant@wlan0         # Wi-Fi, with your interface name
 exit
 ```
 
-Wi-Fi networks saved with `wifi` in the live system are in its
-`/etc/wpa_supplicant/wpa_supplicant.conf`; copy that file to `/mnt/etc/wpa_supplicant/` to keep
-them.
+For GNOME, KDE or Xfce, enable `NetworkManager` instead of `systemd-networkd`/`systemd-resolved`
+(and skip the `resolv.conf` link).
+
+Wi-Fi networks saved with `wifi` in the live system are in
+`/etc/wpa_supplicant/wpa_supplicant.conf`; copy that file to `/mnt/etc/wpa_supplicant/` and link
+it to the interface's file to keep them:
+
+```sh
+mkdir -p /mnt/etc/wpa_supplicant
+cp /etc/wpa_supplicant/wpa_supplicant.conf /mnt/etc/wpa_supplicant/
+ln -s wpa_supplicant.conf /mnt/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+```
 
 ## 6. Boot
 
@@ -161,6 +170,6 @@ cryptsetup close wired-root               # if encrypted
 reboot
 ```
 
-A desktop, once booted: `w -S gnome-core gdm NetworkManager` (and `ln -s /etc/sv/gdm
-/var/service/`, plus `dbus`, `elogind`, `NetworkManager`); `wired-install`'s package lists in the
-README are a good starting point.
+A desktop, once booted: `w -S gnome gdm` (or `plasma sddm`, `xfce4 lightdm`) and
+`systemctl enable gdm NetworkManager`. `wired-install`'s package lists in the README are a good
+starting point.

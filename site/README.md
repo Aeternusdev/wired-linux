@@ -24,7 +24,7 @@ the output works at a domain's root, under a path like `/wired/`, or opened from
 | News, `news/feed.xml` | `site/content/news/*.md`, plus one post per tagged release |
 | Download | `iso/latest.json` on the release server, README sections, the repository key |
 | Docs | sections of `README.md`, `SUPPORT.md` and `docs/manual-install.md` (the `DOCS` list in `build.py`) |
-| Packages | Wired's and Void's `x86_64-repodata` (`current` and `nonfree`), searched in the browser |
+| Packages | the pacman databases of Wired's repository and Arch's `core`, `extra` and `multilib`, searched in the browser |
 | Hardware | `site/data/hardware.toml` and README's *Hardware support* |
 | Known issues | `site/data/known-issues.toml` |
 | Releases | `CHANGELOG.md`, dates from the git tags and `site/data/releases.toml` |
@@ -60,6 +60,6 @@ Colours come from `design/tokens.css`; fonts are Overpass and Iosevka (SIL OFL),
 ## Publishing
 
 `.github/workflows/site.yml` builds the site on changes, on release tags and every day (so the
-package index follows Void), and publishes it to Cloudflare Pages when the
+package index follows Arch), and publishes it to Cloudflare Pages when the
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets are set. The workflow's header lists
 the settings.

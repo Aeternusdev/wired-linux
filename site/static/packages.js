@@ -4,7 +4,7 @@
   "use strict";
   const ROOT = document.documentElement.dataset.root || "./";
   const DATA = ROOT + "packages/data/";
-  const LABEL = { wired: "wired", void: "void", nonfree: "void nonfree" };
+  const LABEL = { wired: "wired", core: "core", extra: "extra", multilib: "multilib" };
   const PER_PAGE = 50;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -111,11 +111,14 @@
     }
     const p = entries[0];
     $("pv-desc").textContent = p.d || "";
-    const depName = (d) => d.replace(/[<>=].*$/, "").replace(/-[^-]*_\d+$/, "");
+    const depName = (d) => d.replace(/[<>=].*$/, "");
     const list = (arr, linked) => `<ul class="deps">${arr.map((d) => `<li>${linked ? link(depName(d)) + `<span class="ver">${esc(d.slice(depName(d).length))}</span>` : esc(d)}</li>`).join("")}</ul>`;
+    // split packages (linux-firmware-intel...) live in their base's packaging repo
+    const base = p.base || p.n;
     const source = p.r === "wired"
-      ? `https://github.com/Aeternusdev/wired-linux/tree/main/packages/${encodeURIComponent(p.n)}`
-      : `https://github.com/void-linux/void-packages/tree/master/srcpkgs/${encodeURIComponent(p.n)}`;
+      ? `https://github.com/Aeternusdev/wired-linux/tree/main/packages/${encodeURIComponent(base)}`
+      : `https://gitlab.archlinux.org/archlinux/packaging/packages/${encodeURIComponent(base)}`;
+    const arch = p.r === "wired" ? "" : `https://archlinux.org/packages/${encodeURIComponent(p.r)}/x86_64/${encodeURIComponent(p.n)}/`;
     const rows = [
       ["Version", `<code>${esc(p.v)}</code>`],
       ["Repository", badge(p.r)],
@@ -125,7 +128,8 @@
       ["Installed size", size(p.isz)],
       ["Download size", size(p.dsz)],
       ["Built", esc(p.bd)],
-      ["Source", `<a href="${source}">${p.r === "wired" ? "wired-linux" : "void-packages"}</a>`],
+      ["Source", `<a href="${source}">${p.r === "wired" ? "wired-linux" : "Arch packaging"}</a>`],
+      ["Arch Linux", arch ? `<a href="${arch}">archlinux.org</a>` : ""],
       ["Depends on", p.dep && p.dep.length ? list(p.dep, true) : "nothing"],
       ["Provides", p.prov ? list(p.prov) : ""],
       ["Conflicts with", p.conf ? list(p.conf) : ""],
@@ -136,7 +140,7 @@
       `<pre class="install-cmd"><code>w -S ${esc(p.n)}</code></pre>` +
       `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>` +
       (also ? `<p class="hint">Also in: ${also}</p>` : "") +
-      (p.r !== "wired" ? `<p class="hint">This package comes unchanged from Void Linux. Report problems with it to <a href="https://github.com/void-linux/void-packages/issues">void-packages</a>.</p>` : "");
+      (p.r !== "wired" ? `<p class="hint">This package comes unchanged from Arch Linux. Report problems with it to <a href="${source}/-/issues">Arch's packaging</a>.</p>` : "");
   }
 
   if ($("pkg-app")) search();

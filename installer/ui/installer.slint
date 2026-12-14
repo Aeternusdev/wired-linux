@@ -716,7 +716,7 @@ export component Installer inherits Window {
                 }
                 Rectangle { height: 16px; }
                 Text {
-                    text: "A small Linux with its own kernel, on a Void base. Installing it takes 5 to 20 minutes and needs the internet.";
+                    text: "A small Linux with its own kernel, on an Arch base. Installing it takes 5 to 20 minutes and needs the internet.";
                     color: Theme.dim;
                     font-size: 17px;
                     wrap: word-wrap;
@@ -976,7 +976,7 @@ export component Installer inherits Window {
                     Text { text: root.desktop-space; color: root.desktop-space-ok ? Theme.dim : Theme.accent-text; font-size: 14px; wrap: word-wrap; }
                     if root.desktop != 5: Switch {
                         title: "Steam";
-                        detail: "With the 32-bit libraries games need, from Void's nonfree repository";
+                        detail: "With the 32-bit libraries games need, from Arch's multilib repository";
                         checked: root.steam;
                         toggled(v) => { root.set-steam(v); }
                     }

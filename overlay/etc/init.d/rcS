@@ -8,6 +8,12 @@ mount -t sysfs    sysfs    /sys
 # UEFI variables (wired-install writes the firmware boot entry through these)
 [ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
+# what systemd makes on any other system; bash's <(...) needs /dev/fd (pacman-key and dracut,
+# chrooted by wired-install and wired-strap, see this same devtmpfs)
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
+[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout
+[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr
 mkdir -p /dev/pts /dev/shm
 mount -t devpts   devpts   /dev/pts
 mount -t tmpfs    tmpfs    /dev/shm
@@ -39,8 +45,9 @@ find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u |
 # keyboards and mice must work even if an alias didn't resolve
 for m in usbhid hid_generic psmouse; do modprobe -q "$m" 2>/dev/null; done
 
-if [ -x /usr/bin/udevd ]; then
-    udevd --daemon
+if [ -x /usr/lib/systemd/systemd-udevd ]; then
+    mkdir -p /run/udev
+    /usr/lib/systemd/systemd-udevd --daemon
     udevadm trigger --action=add --type=subsystems
     udevadm trigger --action=add --type=devices
     udevadm settle --timeout=10
@@ -71,10 +78,11 @@ if [ -r "$autocfg" ]; then
     (
         exec > /dev/ttyS0 2>&1
         echo "WIRED-AUTO: unattended install with /tmp/install.conf"
-        # the Void programs in the live system run (their libraries are all there)
+        # the Arch programs in the live system run (their libraries are all there)
         bad=
         for t in "cryptsetup --version" "mkfs.btrfs --version" "btrfs --version" "wpa_supplicant -v" \
-                 "iw --version" "sfdisk --version" "lsblk --version" "blkid --version"; do
+                 "iw --version" "sfdisk --version" "lsblk --version" "blkid --version" \
+                 "pacman --version" "gpg --version"; do
             $t >/dev/null 2>&1 || bad="$bad ${t%% *}"
         done
         if [ -n "$bad" ]; then echo "WIRED-LIVE: FAIL$bad"; else echo "WIRED-LIVE: tools OK"; fi

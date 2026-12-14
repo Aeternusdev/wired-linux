@@ -17,19 +17,20 @@
 # Logs and disks: test/logs/<case>/. Exit code 0 = every case passed.
 #
 # The serial console of each VM is shown live (│ lines); SHOW=1 also opens the VM's screen.
-# Env: OVMF=/usr/share/ovmf/OVMF.fd INSTALL_TIMEOUT=3600 BOOT_TIMEOUT=600 (seconds)
-#      MIRROR=<url>: unset, the VMs use https://repo-fastly.voidlinux.org/current through a local
-#      cache (test/xbps-cache.py, in cache/xbps/): a package is downloaded once, again only when it
+# Env: OVMF=/usr/share/edk2/x64/OVMF.4m.fd INSTALL_TIMEOUT=3600 BOOT_TIMEOUT=600 (seconds)
+#      MIRROR=<url>: unset, the VMs use https://geo.mirror.pkgbuild.com through a local cache
+#      (test/pacman-cache.py, in cache/pacman/): a package is downloaded once, again only when it
 #      changes, and its old versions are deleted; NOCACHE=1 goes to the mirror directly
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
-OVMF=${OVMF:-/usr/share/ovmf/OVMF.fd}
+OVMF=${OVMF:-/usr/share/edk2/x64/OVMF.4m.fd}
+[ -f "$OVMF" ] || [ ! -f /usr/share/ovmf/OVMF.fd ] || OVMF=/usr/share/ovmf/OVMF.fd
 INSTALL_TIMEOUT=${INSTALL_TIMEOUT:-3600}
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-600}
-UPSTREAM=https://repo-fastly.voidlinux.org
+UPSTREAM=https://geo.mirror.pkgbuild.com
 MIRROR=${MIRROR:-}
-[ -n "$MIRROR" ] || [ -z "${NOCACHE:-}" ] || MIRROR=$UPSTREAM/current
+[ -n "$MIRROR" ] || [ -z "${NOCACHE:-}" ] || MIRROR=$UPSTREAM
 PASSPHRASE=wired-test-luks
 
 log() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
@@ -132,7 +133,7 @@ EOC
         -netdev user,id=net0 -device virtio-net-pci,netdev=net0,romfile=)
     [ -n "${SHOW:-}" ] || q+=(-display none)
     if [ "$fw" = uefi ]; then
-        [ -f "$OVMF" ] || die "missing $OVMF (sudo apt install ovmf)"
+        [ -f "$OVMF" ] || die "missing $OVMF (pacman -S edk2-ovmf)"
         q+=(-bios "$OVMF")
     fi
 
@@ -210,16 +211,16 @@ esac
 
 if [ -z "$MIRROR" ]; then
     mkdir -p test/logs
-    rm -f test/logs/xbps-cache.port
-    python3 test/xbps-cache.py "$UPSTREAM" cache/xbps > test/logs/xbps-cache.port 2> test/logs/xbps-cache.log &
+    rm -f test/logs/pacman-cache.port
+    python3 test/pacman-cache.py "$UPSTREAM" cache/pacman > test/logs/pacman-cache.port 2> test/logs/pacman-cache.log &
     xpid=$!
     for _ in $(seq 50); do
-        [ -s test/logs/xbps-cache.port ] && break
+        [ -s test/logs/pacman-cache.port ] && break
         sleep 0.1
     done
-    [ -s test/logs/xbps-cache.port ] || die "the package cache didn't start (test/logs/xbps-cache.log)"
-    MIRROR="http://10.0.2.2:$(cat test/logs/xbps-cache.port)/current"
-    log "packages through the local cache in cache/xbps/ ($MIRROR for the VMs)"
+    [ -s test/logs/pacman-cache.port ] || die "the package cache didn't start (test/logs/pacman-cache.log)"
+    MIRROR="http://10.0.2.2:$(cat test/logs/pacman-cache.port)"
+    log "packages through the local cache in cache/pacman/ ($MIRROR for the VMs)"
 fi
 
 passed=0 failed=()
@@ -236,7 +237,7 @@ if [ -n "$xpid" ]; then
     kill "$xpid" 2>/dev/null
     wait "$xpid" 2>/dev/null || true
     xpid=
-    log "package cache: $(tail -n 1 test/logs/xbps-cache.log)"
+    log "package cache: $(tail -n 1 test/logs/pacman-cache.log)"
 fi
 log "$passed/${#cases[@]} passed${failed:+ — failed: ${failed[*]}}"
 [ ${#failed[@]} -eq 0 ]

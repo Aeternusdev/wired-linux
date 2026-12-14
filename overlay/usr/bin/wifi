@@ -20,8 +20,8 @@ msg() { printf '\033[1;35m>>\033[0m %s\n' "$*"; }
 die() { printf 'wifi: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu/{/^set -eu/d; s/^# \{0,1\}//; p}' "$0"; }
 
-# installed systems run wpa_supplicant as the wired-wifi service; the live system runs it here
-service() { [ -d /etc/sv/wired-wifi ]; }
+# installed systems run wpa_supplicant as wired-wifi@IFACE.service (wired-base's udev rule
+# starts it on every boot once the networks file exists); the live system runs it here
 
 pick_iface() {
     if [ -n "${WIFI_IFACE:-}" ]; then
@@ -52,9 +52,8 @@ start() {
     ensure_conf
     ip link set "$IFACE" up 2>/dev/null || true
     if [ ! -S "$CTRL/$IFACE" ]; then
-        if service; then
-            [ -e /var/service/wired-wifi ] || ln -s /etc/sv/wired-wifi /var/service/
-            sv restart wired-wifi >/dev/null 2>&1 || true
+        if [ -d /run/systemd/system ]; then
+            systemctl start "wired-wifi@$IFACE.service" >/dev/null 2>&1 || true
         else
             wpa_supplicant -B -i "$IFACE" -c "$CONF" -D nl80211,wext >/dev/null ||
                 die "wpa_supplicant didn't start (see: dmesg | tail)"
@@ -161,8 +160,8 @@ connect() {
         [ "$i" -le 30 ] || die "couldn't connect to \"$name\" (wrong password?)"
         sleep 1
     done
-    # live system: BusyBox's DHCP client; installed systems: dhcpcd does it by itself
-    if ! service; then
+    # live system: BusyBox's DHCP client; installed systems: systemd-networkd does it by itself
+    if [ ! -d /run/systemd/system ]; then
         pkill -f "udhcpc.*-i $IFACE" 2>/dev/null || true
         udhcpc -b -q -i "$IFACE" -s "$DHCP_SCRIPT" >/dev/null 2>&1 || true
     fi

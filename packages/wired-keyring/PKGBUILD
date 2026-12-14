@@ -1,0 +1,19 @@
+pkgname=wired-keyring
+pkgver=20261213
+pkgrel=2
+pkgdesc="Wired Linux repository signing key"
+arch=('any')
+url="https://wired.lainiwakura.cc"
+license=('MIT')
+depends=('pacman')
+install=wired-keyring.install
+source=('wired.gpg' 'wired-trusted' 'wired-revoked')
+sha256sums=('73c11332b37a7a6222199eb47fd99877beb8b83c021a4568fb16a83334a99c34'
+            'aed9daa74ab36f824a36fedaeaa341ec06a43d916b9d0d60bcec5749a8d7b43e'
+            'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+
+package() {
+    install -Dm644 "$srcdir/wired.gpg" "$pkgdir/usr/share/pacman/keyrings/wired.gpg"
+    install -Dm644 "$srcdir/wired-trusted" "$pkgdir/usr/share/pacman/keyrings/wired-trusted"
+    install -Dm644 "$srcdir/wired-revoked" "$pkgdir/usr/share/pacman/keyrings/wired-revoked"
+}

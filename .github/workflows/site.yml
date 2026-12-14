@@ -1,6 +1,6 @@
 # Builds the website (site/build.py) and publishes it to Cloudflare Pages.
 # Runs when the docs or the site change, when a release is tagged, and every day (the package
-# index follows Void's repository).
+# index follows Arch's repositories).
 #
 # Needs, in Settings > Secrets and variables > Actions:
 #   secrets   CLOUDFLARE_API_TOKEN   (permission: Cloudflare Pages: Edit)

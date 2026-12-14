@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+if [ -f /usr/lib/wired/issue ] && ! cmp -s /usr/lib/wired/issue /etc/issue; then
+    cp /usr/lib/wired/issue /etc/issue
+fi
+if [ -x /usr/bin/wired-palette ]; then
+    /usr/bin/wired-palette
+fi
+exit 0

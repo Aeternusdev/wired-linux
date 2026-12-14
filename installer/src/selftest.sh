@@ -1,10 +1,18 @@
 #!/bin/sh
 # Wired Linux self-test (installed by `wired-install --config` with selftest = true, for
-# automated tests): reports this boot on the serial port, then powers off. Runs once.
-exec > /dev/ttyS0 2>&1
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-echo "WIRED-SELFTEST: begin"
+# automated tests): reports this boot on the serial port, then powers off. Runs once, as
+# wired-selftest.service.
+export PATH=/usr/lib/wired/bin:/usr/local/sbin:/usr/local/bin:/usr/bin
+echo "WIRED-SELFTEST: begin" > /dev/ttyS0
+# everything goes to a file first and to the serial port at the end: with console=ttyS0 a getty
+# starts there during the boot and hangs the port up, and whatever had it open can't write to
+# it any more (opening it again works)
+LOG=/var/log/wired-selftest.log
+exec > "$LOG" 2>&1
 fail=
+
+# the rest of the boot first: "running", or "degraded" when a unit failed (checked below)
+echo "system: $(timeout 300 systemctl is-system-running --wait 2>&1)"
 
 # network: up to 90 s for a default route (DHCP), then a little time for the rest
 i=0
@@ -15,49 +23,29 @@ done
 sleep 10
 
 echo "kernel: $(uname -r)"
+# shellcheck disable=SC1091
 [ -f /usr/lib/wired-release ] && . /usr/lib/wired-release && echo "wired: $VERSION_ID"
 echo "modules loaded: $(wc -l < /proc/modules)"
-# every service must stay up: one that just (re)started gets up to 15 s to reach 5 s of uptime
-bad=
-for s in /var/service/*; do
-    n=${s##*/}
-    [ "$n" = wired-selftest ] && continue
-    j=0
-    while :; do
-        st=$(sv status "$s" 2>&1)
-        up=$(printf '%s\n' "$st" | sed -n 's/^run: [^:]*: (pid [0-9]*) \([0-9]*\)s.*/\1/p')
-        [ -n "$up" ] && [ "$up" -ge 5 ] && break
-        [ "$j" -ge 15 ] && break
-        sleep 1
-        j=$((j + 1))
-    done
-    echo "service: $st"
-    if [ -z "$up" ] || [ "$up" -lt 5 ]; then
-        fail="$fail service:$n"
-        bad="$bad $n"
-    fi
-done
-# a failing service's own output usually goes to a syslog the system doesn't have:
-# stop it and run it by hand for a few seconds, with debug logging where it understands it
-for n in $bad; do
-    echo "--- $n: processes (pid ppid seconds command) and their parents"
-    ps -eo pid=,ppid=,etimes=,args= | grep -i -- "$n" | grep -v -e grep -e "runsv $n" -e vlogger |
-        while read -r pid ppid t args; do
-            echo "$n| $pid $ppid ${t}s $args"
-            echo "$n|   parent: $(ps -o pid=,args= -p "$ppid")"
-        done
-    echo "--- $n: /etc/sv/$n/run by hand (10 s)"
-    sv down "/var/service/$n" >/dev/null 2>&1
-    sleep 1
-    (cd "/var/service/$n" && SYSTEMD_LOG_LEVEL=debug SYSTEMD_LOG_TARGET=console timeout 10 ./run) 2>&1 |
-        tail -n 40 | sed "s/^/$n| /"
-done
-[ -d /etc/dbus-1/system-services ] && for f in /etc/dbus-1/system-services/*; do
-    [ -f "$f" ] && echo "dbus override: ${f##*/}: $(grep '^Exec=' "$f")"
-done
+
 # what this install should have (written by wired-install next to this script)
-FS= LUKS=0 SWAP=none STEAM=0 DESKTOP=
-[ -r /etc/sv/wired-selftest/expect ] && . /etc/sv/wired-selftest/expect
+FS='' LUKS=0 SWAP=none STEAM=0 DESKTOP='' UNITS=''
+# shellcheck disable=SC1091
+[ -r /etc/wired-selftest/expect ] && . /etc/wired-selftest/expect
+echo "desktop: ${DESKTOP:-none}"
+
+# no unit may fail; a failed one's journal says why
+for u in $(systemctl --failed --no-legend --plain | awk '{print $1}'); do
+    fail="$fail failed:$u"
+    echo "--- $u failed, its journal:"
+    journalctl -b -u "$u" -n 40 --no-pager -o short-monotonic 2>&1 | sed "s/^/$u| /"
+done
+# and the ones this install needs must be running
+for u in $UNITS; do
+    st=$(systemctl is-active "$u" 2>&1)
+    echo "unit: $u $st"
+    [ "$st" = active ] || fail="$fail inactive:$u"
+done
+
 root_fs=$(findmnt -no FSTYPE / 2>/dev/null)
 echo "root: $root_fs$( [ "$LUKS" = 1 ] && echo ', in LUKS'), swap: $SWAP"
 [ -z "$FS" ] || [ "$root_fs" = "$FS" ] || fail="$fail fs:$root_fs"
@@ -86,6 +74,7 @@ if [ "$STEAM" = 1 ]; then
 fi
 command -v wifi >/dev/null || fail="$fail wifi-command"
 w --version >/dev/null 2>&1 || fail="$fail w"
+pacman-key --list-keys repo@lainiwakura.cc >/dev/null 2>&1 || fail="$fail wired-key"
 
 ip -4 route | grep -q '^default' || fail="$fail network"
 echo "ip: $(ip -4 -o addr show scope global | awk '{print $2, $4}' | tr '\n' ' ')"
@@ -97,11 +86,9 @@ if [ -z "$fail" ]; then
 else
     echo "WIRED-SELFTEST: FAIL$fail"
 fi
-# one-shot: out of the service list, so it never runs again. runsvdir notices within seconds and
-# stops this script (TERM): ignore it, or a slow sync (Btrfs, LUKS) would beat the poweroff
-trap '' TERM HUP
-rm -f /var/service/wired-selftest
+cat "$LOG" > /dev/ttyS0 2>&1
+# one-shot: it never runs again
+systemctl disable wired-selftest.service >/dev/null 2>&1
 sync
-echo "WIRED-SELFTEST: powering off"
-poweroff
-exec sleep 3600
+echo "WIRED-SELFTEST: powering off" > /dev/ttyS0
+systemctl poweroff

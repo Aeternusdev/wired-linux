@@ -1,0 +1,2 @@
+# Wired Linux (wired-base): `sudo w` runs Wired's w, not procps-ng's /usr/bin/w
+Defaults secure_path="/usr/lib/wired/bin:/usr/local/sbin:/usr/local/bin:/usr/bin"
