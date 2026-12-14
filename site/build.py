@@ -5,15 +5,15 @@ Everything comes from this repository (README.md, CHANGELOG.md, ROADMAP.md, SUPP
 docs/, design/, site/content/, site/data/) plus three things fetched at build time:
 
   * iso/latest.json from the release server (the current ISO);
-  * the Wired repository's x86_64-repodata;
-  * Void's x86_64-repodata (current and nonfree), for the package search.
+  * the Wired repository's database (wired.db);
+  * Arch Linux's databases (core, extra and multilib), for the package search.
 
 If a fetch fails, the site still builds: the download page falls back to what the source tree
 says, and the package search only lists Wired's own packages (with a notice).
 
     python3 site/build.py                      # -> out/site/
     python3 site/build.py --offline            # don't fetch anything
-    python3 site/build.py --repodata ~/wired/repo/x86_64/x86_64-repodata
+    python3 site/build.py --wired-db out/arch/x86_64/wired.db
     python3 -m http.server -d out/site 8000    # look at it
 
 Needs Python 3.12+ and markdown-it-py (Debian/Ubuntu: python3-markdown-it).
@@ -28,7 +28,6 @@ import hashlib
 import html
 import io
 import json
-import plistlib
 import re
 import shutil
 import subprocess
@@ -46,12 +45,13 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
 GITHUB = "https://github.com/Aeternusdev/wired-linux"
 RELEASE_URL = "https://repo.lainiwakura.cc/iso"
-VOID_MIRROR = "https://repo-fastly.voidlinux.org/current"
+ARCH_MIRROR = "https://geo.mirror.pkgbuild.com"
 
-REPOS = {  # name -> (repodata URL, label)
-    "wired": ("https://repo.lainiwakura.cc/x86_64/x86_64-repodata", "wired"),
-    "void": (f"{VOID_MIRROR}/x86_64-repodata", "void"),
-    "nonfree": (f"{VOID_MIRROR}/nonfree/x86_64-repodata", "void nonfree"),
+REPOS = {  # name -> (pacman database URL, label)
+    "wired": ("https://repo.lainiwakura.cc/arch/x86_64/wired.db", "wired"),
+    "core": (f"{ARCH_MIRROR}/core/os/x86_64/core.db", "core"),
+    "extra": (f"{ARCH_MIRROR}/extra/os/x86_64/extra.db", "extra"),
+    "multilib": (f"{ARCH_MIRROR}/multilib/os/x86_64/multilib.db", "multilib"),
 }
 
 CODENAMES = ["Weird", "Girls", "Psyche", "Religion", "Distortion", "Kids", "Society", "Rumors",
@@ -267,10 +267,25 @@ def zstd_decompress(data: bytes) -> bytes:
     return subprocess.run(["zstd", "-dc"], input=data, capture_output=True, check=True).stdout
 
 
-def parse_repodata(data: bytes) -> dict[str, dict]:
-    with tarfile.open(fileobj=io.BytesIO(zstd_decompress(data))) as t:
-        f = t.extractfile("index.plist")
-        return plistlib.loads(f.read())
+def parse_db(data: bytes) -> dict[str, dict[str, list[str]]]:
+    """A pacman sync database: a tar (gzip or zstd) with a <name>-<version>/desc per package,
+    made of %FIELD% headers each followed by its values, one per line."""
+    pkgs = {}
+    with tarfile.open(fileobj=io.BytesIO(zstd_decompress(data)), mode="r:*") as t:
+        for m in t:
+            if not m.isfile() or not m.name.endswith("/desc"):
+                continue
+            d: dict[str, list[str]] = {}
+            key = None
+            for line in t.extractfile(m).read().decode("utf-8", "replace").splitlines():
+                if line.startswith("%") and line.endswith("%") and len(line) > 2:
+                    key = line[1:-1]
+                    d[key] = []
+                elif line and key:
+                    d[key].append(line)
+            if d.get("NAME"):
+                pkgs[d["NAME"][0]] = d
+    return pkgs
 
 
 def size(n: int | None) -> str:
@@ -283,11 +298,6 @@ def size(n: int | None) -> str:
     return ""
 
 
-def split_pkgver(pkgver: str) -> tuple[str, str]:
-    i = pkgver.rfind("-")
-    return pkgver[:i], pkgver[i + 1:]
-
-
 @dataclass
 class Packages:
     rows: list[dict] = field(default_factory=list)
@@ -298,27 +308,30 @@ def load_packages(args, rel: dict) -> Packages:
     pk = Packages()
     for repo, (url, _) in REPOS.items():
         data = None
-        if repo == "wired" and args.repodata:
-            data = Path(args.repodata).expanduser().read_bytes()
+        if repo == "wired" and args.wired_db:
+            data = Path(args.wired_db).expanduser().read_bytes()
         elif not args.offline:
             try:
                 log(f"fetching {url}")
                 data = fetch(url, timeout=120)
             except Exception as e:  # noqa: BLE001 - any failure means "build without it"
-                warn(f"{repo} repodata: {e}")
+                warn(f"{repo} database: {e}")
         if data is None:
             pk.sources[repo] = "missing"
             continue
-        index = parse_repodata(data)
+        index = parse_db(data)
         for name, d in index.items():
-            _, ver = split_pkgver(d["pkgver"])
+            one = lambda k: (d.get(k) or [""])[0]  # noqa: E731
+            built = one("BUILDDATE")
             pk.rows.append({
-                "n": name, "v": ver, "r": repo, "d": d.get("short_desc", ""),
-                "url": d.get("homepage", ""), "lic": d.get("license", ""),
-                "mnt": d.get("maintainer", ""), "isz": d.get("installed_size"),
-                "dsz": d.get("filename-size"), "bd": d.get("build-date", ""),
-                "dep": d.get("run_depends", []), "prov": d.get("provides", []),
-                "conf": d.get("conflicts", []), "repl": d.get("replaces", []),
+                "n": name, "v": one("VERSION"), "r": repo, "d": one("DESC"),
+                "base": one("BASE") if one("BASE") != name else "",
+                "url": one("URL"), "lic": " ".join(d.get("LICENSE", [])),
+                "mnt": one("PACKAGER"), "isz": int(one("ISIZE") or 0) or None,
+                "dsz": int(one("CSIZE") or 0) or None,
+                "bd": dt.datetime.fromtimestamp(int(built), dt.UTC).strftime("%Y-%m-%d %H:%M UTC") if built.isdigit() else "",
+                "dep": d.get("DEPENDS", []), "prov": d.get("PROVIDES", []),
+                "conf": d.get("CONFLICTS", []), "repl": d.get("REPLACES", []),
             })
         pk.sources[repo] = "live"
         log(f"{repo}: {len(index)} packages")
@@ -330,11 +343,11 @@ def load_packages(args, rel: dict) -> Packages:
         brev = revisions(ROOT / "packages/wired-base/revisions")
         vid = os_release()["VERSION_ID"]
         if kver:
-            pk.rows.append({"n": "linux-wired", "v": f"{kver}_{krev.get(kver, 1)}", "r": "wired",
-                            "d": f"Wired Linux kernel ({kver}): Linux stable with Wired's config",
-                            "url": GITHUB, "lic": "GPL-2.0-only", "dep": ["dracut"]})
-        pk.rows.append({"n": "wired-base", "v": f"{vid}_{brev.get(vid, 1)}", "r": "wired",
-                        "d": "Wired Linux base: w, fetch, wired-kernel, wired-snapshot, wifi, services, xbps settings",
+            pk.rows.append({"n": "linux-wired", "v": f"{kver}-{krev.get(kver, 1)}", "r": "wired",
+                            "d": f"Wired Linux kernel ({kver}): Linux from Linus' tree with Wired's config",
+                            "url": GITHUB, "lic": "GPL-2.0-only"})
+        pk.rows.append({"n": "wired-base", "v": f"{vid}-{brev.get(vid, 1)}", "r": "wired",
+                        "d": "Wired Linux base: boot menu, snapshots, Wi-Fi, console palette and system defaults",
                         "url": GITHUB, "lic": "MIT"})
         pk.sources["wired"] = "source tree"
     return pk
@@ -436,7 +449,7 @@ def page(ctx: Ctx, path: str, title: str, body: str, section: str = "", desc: st
         f'<a href="@@/{href}"{" aria-current=page" if key == section else ""}>{label}</a>'
         for key, label, href in NAV)
     full = f"{title} · Wired Linux" if title != "Wired Linux" else "Wired Linux"
-    desc = desc or "A small, independent Linux distribution on a Void Linux (glibc) base."
+    desc = desc or "A small, independent Linux distribution on an Arch Linux base."
     canon = ctx.url.rstrip("/") + "/" + path
     doc = f"""<!doctype html>
 <html lang="en" data-root="@@/">
@@ -477,7 +490,7 @@ def page(ctx: Ctx, path: str, title: str, body: str, section: str = "", desc: st
     <nav aria-label="Development"><h2>Development</h2>
       <a href="{GITHUB}">Source</a><a href="{GITHUB}/issues">Bug tracker</a><a href="{GITHUB}/actions/workflows/test.yml">Test runs</a><a href="@@/news/feed.xml">News feed</a></nav>
   </div>
-  <p class="legal">Wired Linux's own code is <a href="{GITHUB}/blob/main/LICENSE">MIT</a>-licensed. Linux is a registered trademark of Linus Torvalds. Wired is not affiliated with Void Linux. Built {esc(ctx.built)}.</p>
+  <p class="legal">Wired Linux's own code is <a href="{GITHUB}/blob/main/LICENSE">MIT</a>-licensed. Linux is a registered trademark of Linus Torvalds. Wired is not affiliated with Arch Linux. Built {esc(ctx.built)}.</p>
 </footer>
 </body>
 </html>
@@ -523,8 +536,8 @@ def p_home(ctx: Ctx):
     <div class="intro-text">
       <p class="eyebrow">Wired Linux {esc(L['version'])} <span>({esc(L.get('codename') or '')})</span></p>
       <h1>A small, independent Linux distribution.</h1>
-      <p class="lede">Wired pairs a Linux stable kernel, built with its own configuration, with Void Linux's
-      runit, glibc and xbps. A graphical installer, five desktops to choose from, Btrfs snapshots before
+      <p class="lede">Wired pairs a kernel built from Linus' tree with its own configuration with Arch
+      Linux's systemd, glibc and pacman. A graphical installer, five desktops to choose from, Btrfs snapshots before
       every upgrade and full-disk encryption: set up in about five minutes, then kept current with
       <code>w&nbsp;-Syu</code>.</p>
       <p class="actions"><a class="btn" href="@@/download/">Download {esc(L['version'])}</a>
@@ -536,8 +549,8 @@ def p_home(ctx: Ctx):
   <div class="cols">
     <div class="col-main">
       <section class="facts" aria-label="At a glance">
-        <div><h2>Base</h2><p>Void Linux (glibc), runit, xbps, with access to all of Void's packages.</p></div>
-        <div><h2>Kernel</h2><p><code>linux-wired</code>, following Linux stable. The previous kernel stays in the boot menu.</p></div>
+        <div><h2>Base</h2><p>Arch Linux: systemd, pacman, and all of Arch's packages.</p></div>
+        <div><h2>Kernel</h2><p><code>linux-wired</code>, built from Linus' tree. The previous kernel stays in the boot menu.</p></div>
         <div><h2>Recovery</h2><p>On Btrfs, every upgrade is snapshotted first; rollback is one command.</p></div>
         <div><h2>Desktops</h2><p>GNOME, KDE Plasma, Xfce, Sway, labwc, or a console-only system.</p></div>
       </section>
@@ -554,7 +567,7 @@ def p_home(ctx: Ctx):
       <form class="box search" action="@@/packages/" method="get" role="search">
         <label for="q"><h2>Package search</h2></label>
         <div class="search-row"><input id="q" name="q" type="search" placeholder="e.g. neovim" autocomplete="off"><button type="submit">Search</button></div>
-        <p class="hint">Wired's own packages and all of Void's.</p>
+        <p class="hint">Wired's own packages and all of Arch's.</p>
       </form>
 
       <section class="box">
@@ -665,7 +678,7 @@ def p_download(ctx: Ctx):
 <header class="page-head"><h1>Download</h1>
 <p>Wired ships as one hybrid ISO for x86_64 that boots on BIOS and UEFI, from a USB stick or a CD. It's a live
 system with a graphical installer, a text installer and the tools to install by hand. Installing needs an
-internet connection (cable or Wi-Fi), because the base system comes from Void's mirrors.</p></header>
+internet connection (cable or Wi-Fi), because the base system comes from Arch's mirrors.</p></header>
 
 <div class="dl">
   <section class="dl-card">
@@ -705,8 +718,8 @@ internet connection (cable or Wi-Fi), because the base system comes from Void's 
 </div>
 
 {f'<section class="prev"><h2>Previous release</h2><div class="table-wrap"><table><thead><tr><th>Version</th><th>Date</th><th>Files</th></tr></thead><tbody>{prev_rows}</tbody></table></div></section>' if prev_rows else ''}
-<p>Wired is a rolling release: an installed system follows the newest version with <code>w -Syu</code>, so older ISOs
-are only useful for testing. All versions are listed under <a href="@@/releases/">Releases</a>. You can also
+<p>Wired is a rolling release: an installed system follows the newest version of its major with <code>w -Syu</code>,
+so older ISOs are only useful for testing. 1.x (Void) can't upgrade to 2.0 (Arch): that one needs a reinstall. All versions are listed under <a href="@@/releases/">Releases</a>. You can also
 <a href="@@/docs/building/">build the ISO yourself</a>.</p>
 """
     return page(ctx, "download/", "Download", body, "download",
@@ -727,7 +740,7 @@ DOCS = [
      [("README.md", "Unattended install")]),
     ("manual-install", "Installing by hand", "Getting started", "wired-strap, wired-fstab, wired-chroot and wired-boot.",
      [("docs/manual-install.md", None)]),
-    ("w", "Package management with w", "Using Wired", "Short pacman-style flags on top of xbps.",
+    ("w", "Package management with w", "Using Wired", "pacman, with Wired's safety checks and snapshots.",
      [("README.md", "Package management: `w`")]),
     ("wifi", "Wi-Fi", "Using Wired", "The wifi command, NetworkManager and wpa_supplicant.",
      [("README.md", "Wi-Fi")]),
@@ -735,13 +748,13 @@ DOCS = [
      [("README.md", "Snapshots (Btrfs)")]),
     ("kernel", "Kernel and boot", "Using Wired", "linux-wired, wired-kernel and the Limine menu.",
      [("README.md", "Kernel updates")]),
-    ("system", "System overview", "Under the hood", "Modules and initramfs, wired-base, elogind, upgrading old installs.",
+    ("system", "System overview", "Under the hood", "Modules and initramfs, wired-base, upgrading from 1.x.",
      [("README.md", "System overview")]),
     ("support", "Support policy", "Under the hood", "Which versions get updates, and what you can count on.",
      [("SUPPORT.md", None)]),
     ("building", "Building from source", "Contributing", "Build the ISO, customize it, try it in QEMU.",
      [("README.md", "Building from source", "Automated tests")]),
-    ("testing", "Automated tests", "Contributing", "test/run.sh and the CI matrix.",
+    ("testing", "Automated tests", "Contributing", "test/run.sh: installs and boots Wired in QEMU.",
      [("README.md", "Automated tests")]),
     ("maintainers", "Maintainers", "Contributing", "The package repository, signing, releasing; repository layout.",
      [("README.md", "Maintainers"), ("README.md", "Repository layout")]),
@@ -841,14 +854,14 @@ def render_docs(ctx: Ctx) -> tuple[list, dict[str, str]]:
         for g, items in groups.items())
     out.append(page(ctx, "docs/", "Documentation", f"""
 <header class="page-head"><h1>Documentation</h1>
-<p>Everything about installing, using and building Wired. Wired runs on Void Linux's base, so for anything that isn't
-Wired's own (runit services, xbps internals, Void's packages) the <a href="https://docs.voidlinux.org">Void Linux
-Handbook</a> applies too.</p></header>
+<p>Everything about installing, using and building Wired. Wired runs on Arch Linux's base, so for anything that isn't
+Wired's own (systemd services, pacman, Arch's packages) the <a href="https://wiki.archlinux.org">ArchWiki</a>
+applies too.</p></header>
 <div class="doc-groups">{cards}</div>
 <section class="box"><h2>Elsewhere</h2><ul class="links">
 <li><a href="@@/hardware/">Hardware support</a> and <a href="@@/known-issues/">known issues</a></li>
 <li><a href="@@/releases/">Release notes</a> for every version</li>
-<li><a href="https://docs.voidlinux.org">Void Linux Handbook</a> (runit, xbps, Void's packages)</li></ul></section>
+<li><a href="https://wiki.archlinux.org">ArchWiki</a> (systemd, pacman, Arch's packages)</li></ul></section>
 """, "docs"))
     return out, anchors
 
@@ -863,14 +876,14 @@ def p_packages(ctx: Ctx):
                       + "</li>")
     body = f"""
 <header class="page-head"><h1>Packages</h1>
-<p>Wired installs packages from its own repository and from all of Void Linux's. Install any of them with
-<code>w -S name</code>. Wired's repository only holds what Wired adds; it's listed after Void's, so it never
-shadows Void's packages.</p></header>
+<p>Wired installs packages from Arch Linux's repositories and from its own. Install any of them with
+<code>w -S name</code>. Wired's repository only holds what Wired adds; it's listed after Arch's, so it never
+shadows Arch's packages.</p></header>
 <div class="pkg" id="pkg-app">
   <form class="pkg-form" role="search" onsubmit="return false">
     <input id="pkg-q" type="search" placeholder="Search names and descriptions" autocomplete="off" aria-label="Search packages">
     <select id="pkg-repo" aria-label="Repository"><option value="">All repositories</option>
-      <option value="wired">wired</option><option value="void">void</option><option value="nonfree">void nonfree</option></select>
+      <option value="wired">wired</option><option value="core">core</option><option value="extra">extra</option><option value="multilib">multilib</option></select>
   </form>
   <p class="pkg-count" id="pkg-count" aria-live="polite">Loading the package index…</p>
   <div class="table-wrap"><table class="pkg-table"><thead><tr><th>Name</th><th>Version</th><th>Repository</th><th>Description</th></tr></thead>
@@ -878,8 +891,8 @@ shadows Void's packages.</p></header>
   <nav class="pager" id="pkg-pager"></nav>
 </div>
 <section class="box"><h2>Repositories</h2><ul class="links">{''.join(status)}</ul>
-<p class="hint">Index built {esc(ctx.built)}. Void's <code>multilib</code> repository (32-bit libraries for Steam) isn't
-indexed here. Packaging bugs in Void's packages go to <a href="https://github.com/void-linux/void-packages/issues">void-packages</a>.</p></section>
+<p class="hint">Index built {esc(ctx.built)}. <code>multilib</code> (32-bit libraries, for Steam) is only enabled when
+Steam is installed. Packaging bugs in Arch's packages go to <a href="https://gitlab.archlinux.org/archlinux/packaging/packages">Arch's packaging GitLab</a>.</p></section>
 <script src="@@/static/packages.js" defer></script>
 """
     view = """
@@ -1034,7 +1047,7 @@ the repository (<a href="{GITHUB}/blob/main/repo/wired-repo.pub.pem">repo/wired-
 <section class="box"><h2>Report a vulnerability</h2><p>For problems in Wired itself (<code>w</code>, the installers,
 <code>wired-base</code>, the build or the repository signing), report privately rather than in a public issue.</p>
 <p class="actions"><a class="btn" href="{GITHUB}/security/advisories/new">Report privately</a></p>
-<p>Problems in Void's packages go to <a href="https://github.com/void-linux/void-packages/issues">Void</a>.</p></section>
+<p>Problems in Arch's packages go to <a href="https://security.archlinux.org">Arch Linux's security team</a>.</p></section>
 <section class="box"><h2>Current versions</h2><dl class="kv">
 {f'<dt>linux-wired</dt><dd>{esc(kernel)}</dd>' if kernel else ''}{f'<dt>wired-base</dt><dd>{esc(base)}</dd>' if base else ''}</dl>
 <p><a href="{GITHUB}/security/advisories">Published advisories</a></p></section>
@@ -1049,20 +1062,21 @@ def p_about(ctx: Ctx):
 <header class="page-head"><h1>About Wired</h1></header>
 <div class="prose about">
 <p class="lede">Wired Linux is a small, independent distribution made by one person, <a href="https://github.com/Aeternusdev">Aeternus</a>.
-It started in December 2026 as an experiment with a kernel built from mainline sources and grew into a distro on
-Void Linux's base: Wired adds its own kernel, installers, package manager front-end and recovery tools, and takes
-everything else from Void without changes.</p>
+It started in December 2026 as an experiment with a kernel built from mainline sources and grew into a distro,
+first on Void Linux's base and, since 2.0, on Arch Linux's: Wired adds its own kernel, installers, package
+manager front-end and recovery tools, and takes everything else from Arch without changes.</p>
 <h2 id="goals">What it's for</h2>
 <ul>
 <li><strong>Keeping itself alive.</strong> An installed system updates in place, keeps the previous kernel
-bootable and, on Btrfs, snapshots itself before every upgrade. A new major version never requires a reinstall.</li>
+bootable and, on Btrfs, snapshots itself before every upgrade. 2.0, the move from Void to Arch, is the one
+major version that needs a reinstall.</li>
 <li><strong>Feeling at home.</strong> Pick your desktop in the installer, or none at all; nothing is forced on you.</li>
-<li><strong>Being tested without anyone at the keyboard.</strong> Every push installs and boots Wired in a VM; every
-Sunday the full matrix of desktops, firmwares and disk layouts runs.</li>
+<li><strong>Being tested without anyone at the keyboard.</strong> <code>test/run.sh</code> installs and boots Wired in
+a VM, for any desktop, firmware and disk layout. It runs by hand for now, not on every push.</li>
 </ul>
 <h2 id="name">The name</h2>
 <p>The Wired is the network in <em>Serial Experiments Lain</em>. Every major version takes its codename from one of the
-series' thirteen layers: 1.x is <em>Weird</em>. See the <a href="@@/releases/#codenames">full list</a>.</p>
+series' thirteen layers: 1.x is <em>Weird</em>, 2.x is <em>Girls</em>. See the <a href="@@/releases/#codenames">full list</a>.</p>
 <h2 id="logo">The mark</h2>
 <p class="marks"><span class="mark-tile dark">{MARK}</span><span class="mark-tile light">{MARK}</span></p>
 <p>The W mark and the wordmark are in <a href="{GITHUB}/tree/main/design/logo">design/logo</a>, generated with the
@@ -1071,7 +1085,7 @@ palette from <code>design/tokens.toml</code> that also colours the installers, t
 {credits_}
 <h2 id="license">License</h2>
 <p>Wired Linux's own code is under the <a href="{GITHUB}/blob/main/LICENSE">MIT license</a>. The packages it builds and
-installs keep their own licenses: Linux is GPL-2.0, and Void's packages keep theirs.</p>
+installs keep their own licenses: Linux is GPL-2.0, and Arch's packages keep theirs.</p>
 </div>"""
     return page(ctx, "about/", "About", body)
 
@@ -1114,7 +1128,7 @@ def main() -> None:
     ap.add_argument("--out", default=str(ROOT / "out/site"))
     ap.add_argument("--url", default=None, help="the site's public URL, for the feed and links (default: HOME_URL)")
     ap.add_argument("--offline", action="store_true", help="fetch nothing")
-    ap.add_argument("--repodata", help="a local x86_64-repodata for Wired's repository")
+    ap.add_argument("--wired-db", help="a local wired.db for Wired's repository (e.g. out/arch/x86_64/wired.db)")
     args = ap.parse_args()
 
     osr = os_release()

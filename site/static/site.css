@@ -130,8 +130,8 @@ main.wide { max-width: 1320px; }
   border: 1px solid var(--rule); color: var(--soft); vertical-align: 1px; white-space: nowrap;
 }
 .repo-wired { color: var(--paper); background: var(--accent); border-color: var(--accent); }
-.repo-void { color: var(--ok); border-color: var(--ok); }
-.repo-nonfree { color: var(--warn); border-color: var(--warn); }
+.repo-core, .repo-extra { color: var(--ok); border-color: var(--ok); }
+.repo-multilib { color: var(--warn); border-color: var(--warn); }
 .stale, .notice { color: var(--warn); }
 .notice { border-left: 3px solid var(--warn); padding-left: 10px; font-size: .9rem; }
 .badge { display: block; margin-top: 8px; }
