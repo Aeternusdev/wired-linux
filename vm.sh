@@ -31,7 +31,7 @@ DISPLAY_QEMU=${DISPLAY_QEMU:-gtk}
 if ! qemu-system-x86_64 -display help 2>&1 | grep -qw "$DISPLAY_QEMU"; then
     echo "QEMU has no $DISPLAY_QEMU display: using the serial console (DISPLAY_QEMU=sdl for another)"
     args+=(-display none -monitor none -serial stdio)
-elif [ "${GL:-1}" = 1 ]; then
+elif [ "${GL:-1}" = 1 ] && qemu-system-x86_64 -device virtio-vga-gl,help >/dev/null 2>&1; then
     args+=(-device virtio-vga-gl -display "$DISPLAY_QEMU",gl=on)
 else
     args+=(-vga std -display "$DISPLAY_QEMU")
