@@ -44,8 +44,8 @@ if [ "${1:-}" = -s ]; then
 fi
 
 pkgs=
-if [ -d /var/db/xbps ] && command -v xbps-query >/dev/null 2>&1; then
-    pkgs=$(xbps-query -l 2>/dev/null | wc -l)
+if command -v pacman >/dev/null 2>&1; then
+    pkgs=$(pacman -Qq 2>/dev/null | wc -l)
     [ "$pkgs" -gt 0 ] || pkgs=
 fi
 mem_total=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo)
