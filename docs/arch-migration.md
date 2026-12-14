@@ -276,7 +276,7 @@ clash with pacman's flags.
 
 ### Snapshots and kernels
 
-- [ ] Print the snapshot the hook took. If pacman fails, print the exact rollback command
+- [x] Print the snapshot the hook took. If pacman fails, print the exact rollback command
 - [ ] `w rollback [name]` runs `wired-snapshot rollback`
 - [ ] `w kernel` lists the current, previous and running kernels (`wired-kernel list`)
 

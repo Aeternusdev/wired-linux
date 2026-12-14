@@ -142,6 +142,10 @@ impl Pacman {
     fn reboot_notice(&self) -> bool {
         !self.root && !self.query && (self.sync || self.upgrade)
     }
+
+    fn snapshot_hint(&self) -> bool {
+        !self.root && !self.query && !self.deptest
+    }
 }
 
 fn takes_value(long: &str) -> bool {
@@ -318,6 +322,48 @@ fn reboot_notice(before: &[(String, String)], out: &Out) {
     }
 }
 
+fn latest_auto() -> Option<String> {
+    fn list(sudo: bool) -> Option<String> {
+        let mut cmd = if sudo {
+            let mut c = Command::new("sudo");
+            c.args(["-n", "wired-snapshot", "list"]);
+            c
+        } else {
+            let mut c = Command::new("wired-snapshot");
+            c.arg("list");
+            c
+        };
+        let o = cmd.stderr(Stdio::null()).output().ok()?;
+        if !o.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.contains("(auto)"))
+            .last()
+            .and_then(|l| l.split_whitespace().next())
+            .map(str::to_string)
+    }
+    list(false).or_else(|| if unsafe { geteuid() } != 0 { list(true) } else { None })
+}
+
+fn snapshot_report(before: Option<String>, ok: bool, out: &Out) {
+    let Some(now) = latest_auto() else {
+        return;
+    };
+    if ok {
+        if before.is_some() && before.as_deref() != Some(now.as_str()) {
+            out.step(&format!("Snapshot before the transaction: {now}"));
+        }
+        return;
+    }
+    if before.as_deref() == Some(now.as_str()) {
+        return;
+    }
+    out.step(&format!("The transaction failed; the newest snapshot is {now}"));
+    println!("  roll back with: w rollback {now}");
+}
+
 fn after_transaction(p: &Pacman, out: &Out) {
     if p.query || p.deptest {
         return;
@@ -422,6 +468,8 @@ fn main() -> ExitCode {
 
     let watch = p.reboot_notice();
     let before = if watch { versions() } else { Vec::new() };
+    let watch_snap = p.snapshot_hint() && have("wired-snapshot");
+    let snap = if watch_snap { latest_auto() } else { None };
     let mut cmd = pacman_cmd(sudo);
     cmd.args(&args);
     let (code, ok) = run(cmd, "pacman", &out);
@@ -430,6 +478,9 @@ fn main() -> ExitCode {
         if watch {
             reboot_notice(&before, &out);
         }
+    }
+    if watch_snap {
+        snapshot_report(snap, ok, &out);
     }
     code
 }
@@ -502,6 +553,14 @@ mod tests {
         assert!(p(&["-U", "pkg.tar.zst"]).reboot_notice());
         assert!(!p(&["-Q"]).reboot_notice());
         assert!(!p(&["-Syu", "--root", "/mnt"]).reboot_notice());
+    }
+
+    #[test]
+    fn snapshot_hint_outside_queries() {
+        assert!(p(&["-S", "nvim"]).snapshot_hint());
+        assert!(p(&["-Rns", "nvim"]).snapshot_hint());
+        assert!(!p(&["-Q"]).snapshot_hint());
+        assert!(!p(&["-S", "nvim", "--root", "/mnt"]).snapshot_hint());
     }
 
     #[test]
