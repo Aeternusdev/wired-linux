@@ -310,6 +310,8 @@ mkdir -p "$R"/{bin,sbin,usr/bin,usr/sbin,etc,proc,sys,dev,tmp,run,root,var/log,m
 chmod 1777 "$R/tmp"
 ln -sfn usr/lib "$R/lib"
 cp -a overlay/. "$R/"
+# what pacman reads for its CheckSpace (and util-linux for mount points): the kernel's own list
+ln -sfn ../proc/self/mounts "$R/etc/mtab"
 sed -i -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"$PRETTY_NAME\"/" -e "s/^VERSION=.*/VERSION=\"$VERSION\"/" "$R/etc/os-release"
 # scripts must stay executable even if a copy of the repo lost the bits (init can't run rcS)
 chmod 755 "$R/etc/init.d/rcS" "$R/etc/init.d/rcK"
@@ -350,7 +352,9 @@ mkdir -p "$R/etc/pacman.d" "$R/var/lib/pacman" "$R/var/cache/pacman/pkg"
 cp -a "$LIVE_GPG" "$R/etc/pacman.d/gnupg"
 rm -f "$R/etc/pacman.d/gnupg/.ready"
 {
-    printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n\n'
+    printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n'
+    # wired-strap installs with this file: microcode goes in the initramfs, not on the ESP
+    printf 'NoExtract = boot/amd-ucode.img boot/intel-ucode.img\n\n'
     for repo in core extra; do
         printf '[%s]\nServer = %s/$repo/os/$arch\n\n' "$repo" "${MIRROR%/}"
     done
@@ -507,7 +511,6 @@ done < "$WORK/fw-wifi"
 cp -r "$LF/LICENSES" "$R/lib/firmware/"
 install -m644 "$LF/WHENCE" "$R/lib/firmware/WHENCE"
 log "Wi-Fi firmware: $(wc -l < "$WORK/fw-wifi") files, $(du -sh "$R/lib/firmware" | cut -f1) of firmware in the live system"
-install -Dm644 packages/wired-base/10-wired-ignore.conf "$R/usr/lib/wired/10-wired-ignore.conf"   # wired-strap
 install -Dm644 "$CACHE/limine/BOOTX64.EFI"     "$R/usr/lib/wired/limine/BOOTX64.EFI"
 install -Dm644 "$CACHE/limine/limine-bios.sys" "$R/usr/lib/wired/limine/limine-bios.sys"
 mkdir -p "$R/usr/share/keymaps" "$R/usr/share/zoneinfo"
