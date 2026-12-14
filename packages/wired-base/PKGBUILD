@@ -11,7 +11,7 @@ pkgdesc="Wired Linux base: boot menu, snapshots, Wi-Fi, console palette and syst
 arch=('x86_64')
 url="https://lainiwakura.cc/wired"
 license=('MIT')
-depends=('dracut' 'kmod' 'sudo' 'wpa_supplicant' 'zram-generator')
+depends=('diffutils' 'dracut' 'kmod' 'sudo' 'wpa_supplicant' 'zram-generator')
 makedepends=('rust')
 options=('!debug')
 optdepends=('fastfetch: the login greeting config'
@@ -20,7 +20,6 @@ optdepends=('fastfetch: the login greeting config'
 backup=('etc/pacman.d/wired-mirrorlist'
         'etc/profile.d/wired.sh'
         'etc/sudoers.d/wired'
-        'etc/systemd/zram-generator.conf.d/wired.conf'
         'etc/xdg/fastfetch/config.jsonc'
         'etc/xdg/autostart/wired-wallpaper-xfce.desktop'
         'etc/dconf/db/gdm.d/10-wired'
@@ -58,12 +57,15 @@ package() {
     install -Dm644 "$src/dracut.conf" "$p/usr/lib/dracut/dracut.conf.d/10-wired.conf"
     install -Dm644 "$src/mirrorlist" "$p/etc/pacman.d/wired-mirrorlist"
     install -Dm644 "$src/profile.sh" "$p/etc/profile.d/wired.sh"
+    install -dm750 "$p/etc/sudoers.d"    # as sudo has it
     install -Dm440 "$src/sudoers" "$p/etc/sudoers.d/wired"
     install -Dm644 "$src/wired.fish" "$p/usr/share/fish/vendor_conf.d/wired.fish"
-    install -Dm644 "$src/zram-generator.conf" "$p/etc/systemd/zram-generator.conf.d/wired.conf"
+    install -Dm644 "$src/zram-generator.conf" "$p/usr/lib/systemd/zram-generator.conf.d/10-wired.conf"
     install -Dm644 "$src/network/80-wired-ether.network" "$p/usr/lib/systemd/network/80-wired-ether.network"
     install -Dm644 "$src/network/80-wired-wlan.network" "$p/usr/lib/systemd/network/80-wired-wlan.network"
     install -Dm644 "$src/systemd/wired-setup.service" "$p/usr/lib/systemd/system/wired-setup.service"
+    install -Dm644 "$src/systemd/wired-wifi@.service" "$p/usr/lib/systemd/system/wired-wifi@.service"
+    install -Dm644 "$src/udev/81-wired-wifi.rules" "$p/usr/lib/udev/rules.d/81-wired-wifi.rules"
 
     install -Dm644 "$src/hooks/40-wired-kernel-save.hook" "$p/usr/share/libalpm/hooks/40-wired-kernel-save.hook"
     install -Dm644 "$src/hooks/90-wired-kernel.hook" "$p/usr/share/libalpm/hooks/90-wired-kernel.hook"

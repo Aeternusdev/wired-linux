@@ -1,0 +1,4 @@
+# Wired Linux (wired-base): Wi-Fi saved with `wifi` comes up on every Wi-Fi interface. After
+# 80-net-setup-link.rules, so $name is the interface's final name. Nothing happens until
+# /etc/wpa_supplicant/wpa_supplicant.conf exists (desktops with NetworkManager never have it).
+ACTION=="add", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", TEST=="/etc/wpa_supplicant/wpa_supplicant.conf", TAG+="systemd", ENV{SYSTEMD_WANTS}+="wired-wifi@$name.service"

@@ -1,0 +1,15 @@
+# Wired Linux (wired-base): Wi-Fi on one interface with the networks saved by `wifi`, for
+# systemd-networkd (Sway, labwc, console). Started by 81-wired-wifi.rules for every Wi-Fi
+# interface, under whatever name it gets, once /etc/wpa_supplicant/wpa_supplicant.conf exists.
+[Unit]
+Description=Wi-Fi on %I (wpa_supplicant, networks saved with wifi)
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+Before=network.target
+Wants=network.target
+ConditionPathExists=/etc/wpa_supplicant/wpa_supplicant.conf
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wpa_supplicant -c /etc/wpa_supplicant/wpa_supplicant.conf -i %I -D nl80211,wext
+Restart=on-failure

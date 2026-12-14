@@ -1,5 +1,5 @@
 # Wired Linux (wired-base): DHCP on any Wi-Fi interface once wpa_supplicant (`wifi`,
-# wired-wifi.service) has associated, for systemd-networkd. NetworkManager doesn't read this.
+# wired-wifi@.service) has associated, for systemd-networkd. NetworkManager doesn't read this.
 # Override in /etc/systemd/network/.
 [Match]
 Type = wlan
