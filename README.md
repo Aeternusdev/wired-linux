@@ -26,7 +26,6 @@
 >   it follows point releases or only new mainline versions isn't settled.
 > - **ISO signing:** the release still signs `SHA256SUMS` with 1.x's RSA key. It may move to the
 >   GPG key that signs the packages.
-> - **The second mirror:** the `[wired]` repository is only on R2 for now.
 > - **The screenshots and minimum sizes** are from 1.x.
 >
 > The migration plan is in [docs/arch-migration.md](docs/arch-migration.md).
@@ -523,10 +522,15 @@ shadow Arch's packages.
 <summary><b>Publishing packages</b></summary>
 
 `build.sh` puts `linux-wired-<version>-<rev>`, `wired-base-<version>-<rev>` and `wired-keyring`
-in `out/arch/` (and in the ISO). `./build.sh publish` runs `repo/publish.sh`: it signs what isn't
-signed yet, runs `repo-add` with a signed database in `out/arch/x86_64/`, and uploads it with
-rclone to `r2:wired-repo/arch/x86_64/` (`https://repo.lainiwakura.cc/arch/x86_64/`).
+in `out/arch/` (and in the ISO). `./build.sh publish` runs `repo/publish.sh`: it adds the new packages
+with their signatures, runs `repo-add` with a signed database in `out/arch/x86_64/`, and uploads
+it with rclone to `r2:wired-repo/arch/x86_64/` (`https://repo.lainiwakura.cc/arch/x86_64/`).
 `RCLONE_REMOTE`, `RCLONE_PATH` and `DRY_RUN=1` change that.
+
+A published file never changes. The CDN caches packages for hours and pacman keeps them for
+good, so a new build under an old name would reach people as a checksum error. Every build
+remakes all three packages, so `publish.sh` skips a version that's already up: bump its revision
+to ship it.
 
 - Config-only kernel change: bump the revision in `kernel/revisions` (e.g. `7.3=2`).
 - `wired-base` fix without a new version: bump `packages/wired-base/revisions` (e.g. `2.0rc1=2`).

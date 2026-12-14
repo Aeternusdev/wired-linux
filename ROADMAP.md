@@ -120,7 +120,6 @@ snapshots and `w` stay. Getting there from 1.x means reinstalling. The
 - [x] Manual install tools (`wired-strap` and the guide)
 - [x] Docs and the website describe the Arch base; version 2.0rc1
 - [ ] Desktops, Steam and the graphical installer, tried on 2.0
-- [ ] A second mirror for `[wired]`
 - [ ] ISO signing key for 2.0, and the 2.0rc1 release
 - [ ] Test runs and CI on Arch (deferred: one user, who tests by hand)
 

@@ -34,7 +34,7 @@ first time on it.
 - **`w` stays** as Wired's layer over pacman. See [phase 4](#phase-4--w-on-arch).
 - **`w` in 2.0:** the safety layer, snapshot and kernel integration, `w doctor`. AUR and
   Flatpak come later.
-- **Repo:** a GPG-signed pacman repo, `[wired]`. R2 only for now (the friend's server later).
+- **Repo:** a GPG-signed pacman repo, `[wired]`, on R2.
 - **Live system:** the BusyBox live stays for 2.0, fewer moving parts. archiso can come later.
 - **Network** on Sway, labwc and console: systemd-networkd and systemd-resolved, with
   `wpa_supplicant` for Wi-Fi, so `wifi` keeps working. dhcpcd goes away. The live system keeps
@@ -92,8 +92,8 @@ first time on it.
       private key goes next to the current one in `~/wired/keys`
 - [x] Repo layout: `…/arch/x86_64/` for 2.0. The xbps repo in `…/x86_64/` stays, read-only,
       for 1.x
-- [ ] `wired-mirrorlist`: friend's server first, R2 second. pacman tries `Server` lines in
-      order, so the fallback to R2 comes for free
+- [x] `wired-mirrorlist`: R2 only. pacman tries `Server` lines in order, so another mirror can
+      go in front of it later
 - [x] ~~Build environment: Arch packages can't be built on Zorin directly, so `build.sh` uses an
       `archlinux:base-devel` container (podman or docker). CI does the same~~ Not needed: the
       build host runs Arch now. CI would still need the container (Phase 7)
@@ -188,7 +188,7 @@ Units:
 ### Publishing
 
 - [x] Move the publish script from `~/wired` into the repo as `repo/publish.sh`: `makepkg
-      --sign`, `repo-add -s -v`, upload with rclone to both remotes
+      --sign`, `repo-add -s -v`, upload with rclone to R2
 
 ## Phase 3 — installer
 
@@ -391,7 +391,7 @@ change really needs one. If Wired ever gets more users, this comes back.
 - [x] `os-release`: `ID=wired`, `ID_LIKE=arch`, `VERSION_CODENAME=girls`; `wired-release`:
       `BASE="Arch Linux"`
 - [x] `fetch`: package count from `pacman -Qq`, drop the xbps branch
-- [ ] `./build.sh release` publishes to both remotes
+- [x] `./build.sh release` publishes to R2
 
 
 ## Ready for 2.0 when
