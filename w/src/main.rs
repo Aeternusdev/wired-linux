@@ -1,6 +1,6 @@
 use std::env;
 use std::io::{self, IsTerminal};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 unsafe extern "C" {
     fn geteuid() -> u32;
@@ -13,6 +13,9 @@ struct Out {
 impl Out {
     fn paint(&self, code: &str, s: &str) -> String {
         if self.color { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
+    }
+    fn step(&self, s: &str) {
+        println!("{} {}", self.paint("1;35", "::"), self.paint("1", s));
     }
     fn error(&self, s: &str) {
         eprintln!("{} {s}", self.paint("1;31", "error:"));
@@ -30,6 +33,7 @@ struct Pacman {
     files: bool,
     refresh: bool,
     sysupgrade: bool,
+    root: bool,
     short: Vec<char>,
     targets: Vec<String>,
 }
@@ -60,6 +64,7 @@ impl Pacman {
                     "files" => p.files = true,
                     "refresh" => p.refresh = true,
                     "sysupgrade" => p.sysupgrade = true,
+                    "root" | "sysroot" => p.root = true,
                     _ => {}
                 }
                 if !long.contains('=') && takes_value(name) {
@@ -68,7 +73,8 @@ impl Pacman {
                 continue;
             }
             if let Some(short) = a.strip_prefix('-') {
-                for c in short.chars() {
+                let mut chars = short.chars().peekable();
+                while let Some(c) = chars.next() {
                     match c {
                         'S' => p.sync = true,
                         'R' => p.remove = true,
@@ -79,9 +85,13 @@ impl Pacman {
                         'F' => p.files = true,
                         'y' => p.refresh = true,
                         'u' => p.sysupgrade = true,
+                        'r' => p.root = true,
                         _ => {}
                     }
                     p.short.push(c);
+                    if matches!(c, 'b' | 'r') && chars.peek().is_none() {
+                        it.next();
+                    }
                 }
                 continue;
             }
@@ -92,6 +102,10 @@ impl Pacman {
 
     fn has(&self, c: char) -> bool {
         self.short.contains(&c)
+    }
+
+    fn count(&self, c: char) -> usize {
+        self.short.iter().filter(|&&x| x == c).count()
     }
 
     fn needs_root(&self) -> bool {
@@ -112,6 +126,14 @@ impl Pacman {
 
     fn partial_upgrade(&self) -> bool {
         self.sync && self.refresh && !self.sysupgrade && !self.targets.is_empty()
+    }
+
+    fn keyrings_first(&self) -> bool {
+        self.sync && self.sysupgrade && self.refresh && !self.root
+    }
+
+    fn cache_clean(&self) -> bool {
+        self.sync && self.count('c') == 1 && self.targets.is_empty()
     }
 }
 
@@ -139,17 +161,145 @@ fn takes_value(long: &str) -> bool {
     )
 }
 
-fn exit(status: io::Result<std::process::ExitStatus>, prog: &str, out: &Out) -> ExitCode {
-    match status {
-        Ok(st) => ExitCode::from(u8::try_from(st.code().unwrap_or(1)).unwrap_or(1)),
+fn pacman_cmd(sudo: bool) -> Command {
+    if sudo {
+        let mut c = Command::new("sudo");
+        c.arg("pacman");
+        c
+    } else {
+        Command::new("pacman")
+    }
+}
+
+fn prefix(sudo: bool) -> &'static str {
+    if sudo { "sudo " } else { "" }
+}
+
+fn run(mut cmd: Command, prog: &str, out: &Out) -> (ExitCode, bool) {
+    match cmd.status() {
+        Ok(st) => {
+            let ok = st.success();
+            (ExitCode::from(u8::try_from(st.code().unwrap_or(1)).unwrap_or(1)), ok)
+        }
         Err(e) => {
             out.error(&format!("can't run {prog}: {e}"));
+            (ExitCode::from(127), false)
+        }
+    }
+}
+
+fn keyrings(sudo: bool, out: &Out) -> Result<(), ExitCode> {
+    out.step("Refreshing the package databases...");
+    let mut refresh = pacman_cmd(sudo);
+    refresh.arg("-Sy");
+    let (code, ok) = run(refresh, "pacman", out);
+    if !ok {
+        return Err(code);
+    }
+
+    let mut query = pacman_cmd(sudo);
+    query.args(["-Qu", "archlinux-keyring", "wired-keyring"]).stderr(Stdio::null());
+    let names: Vec<String> = match query.output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|n| matches!(*n, "archlinux-keyring" | "wired-keyring"))
+            .map(str::to_string)
+            .collect(),
+        Err(_) => return Ok(()),
+    };
+    if names.is_empty() {
+        return Ok(());
+    }
+
+    out.step(&format!("Updating the keyrings first: {}", names.join(" ")));
+    let mut cmd = pacman_cmd(sudo);
+    cmd.args(["-S", "--needed"]).args(&names);
+    let (code, ok) = run(cmd, "pacman", out);
+    if ok { Ok(()) } else { Err(code) }
+}
+
+fn cache_clean(sudo: bool, print_only: bool, out: &Out) -> ExitCode {
+    if print_only {
+        println!("{}paccache -rk2", prefix(sudo));
+        return ExitCode::SUCCESS;
+    }
+    let mut cmd = if sudo {
+        let mut c = Command::new("sudo");
+        c.arg("paccache");
+        c
+    } else {
+        Command::new("paccache")
+    };
+    cmd.arg("-rk2");
+    match cmd.status() {
+        Ok(st) => ExitCode::from(u8::try_from(st.code().unwrap_or(1)).unwrap_or(1)),
+        Err(e) => {
+            out.error(&format!("can't run paccache: {e} (install pacman-contrib)"));
             ExitCode::from(127)
         }
     }
 }
 
+fn pacnew_files() -> Vec<String> {
+    let Ok(o) = Command::new("find").args(["/etc", "-name", "*.pacnew"]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect()
+}
+
+fn have(prog: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", &format!("command -v {prog}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn pacnew(out: &Out) -> ExitCode {
+    let files = pacnew_files();
+    if files.is_empty() {
+        println!("no .pacnew files");
+        return ExitCode::SUCCESS;
+    }
+    if have("pacdiff") {
+        let sudo = unsafe { geteuid() } != 0;
+        let cmd = if sudo {
+            let mut c = Command::new("sudo");
+            c.arg("pacdiff");
+            c
+        } else {
+            Command::new("pacdiff")
+        };
+        return run(cmd, "pacdiff", out).0;
+    }
+    for f in &files {
+        println!("{f}");
+    }
+    out.error("pacdiff isn't installed (pacman-contrib)");
+    ExitCode::from(127)
+}
+
+fn after_transaction(p: &Pacman, out: &Out) {
+    if p.query || p.deptest {
+        return;
+    }
+    let files = pacnew_files();
+    if files.is_empty() {
+        return;
+    }
+    out.step("New configuration files (.pacnew)");
+    for f in &files {
+        println!("  {f}");
+    }
+    println!("  review them with: w pacnew");
+}
+
 fn run_subcommand(name: &str, rest: &[String], out: &Out) -> Option<ExitCode> {
+    if name == "pacnew" {
+        return Some(pacnew(out));
+    }
     let (prog, argv) = match name {
         "kernel" => (
             "wired-kernel",
@@ -171,7 +321,7 @@ fn run_subcommand(name: &str, rest: &[String], out: &Out) -> Option<ExitCode> {
         Command::new(prog)
     };
     cmd.args(&argv);
-    Some(exit(cmd.status(), prog, out))
+    Some(run(cmd, prog, out).0)
 }
 
 fn main() -> ExitCode {
@@ -207,29 +357,39 @@ fn main() -> ExitCode {
     }
 
     let sudo = p.needs_root() && unsafe { geteuid() } != 0;
+
+    if p.cache_clean() {
+        return cache_clean(sudo, print_only, &out);
+    }
+
     if print_only {
         let mut line = String::new();
-        if sudo {
-            line.push_str("sudo ");
-        }
+        line.push_str(prefix(sudo));
         line.push_str("pacman");
         for a in &args {
             line.push(' ');
             line.push_str(a);
         }
         println!("{line}");
+        if p.keyrings_first() {
+            println!("# if newer: {}pacman -S --needed archlinux-keyring wired-keyring", prefix(sudo));
+        }
         return ExitCode::SUCCESS;
     }
 
-    let mut cmd = if sudo {
-        let mut c = Command::new("sudo");
-        c.arg("pacman");
-        c
-    } else {
-        Command::new("pacman")
-    };
+    if p.keyrings_first() {
+        if let Err(code) = keyrings(sudo, &out) {
+            return code;
+        }
+    }
+
+    let mut cmd = pacman_cmd(sudo);
     cmd.args(&args);
-    exit(cmd.status(), "pacman", &out)
+    let (code, ok) = run(cmd, "pacman", &out);
+    if ok {
+        after_transaction(&p, &out);
+    }
+    code
 }
 
 #[cfg(test)]
@@ -274,6 +434,23 @@ mod tests {
     fn option_values_are_not_targets() {
         assert!(!p(&["-Sy", "--ignore", "nvim"]).partial_upgrade());
         assert!(!p(&["-Sy", "--ignore=nvim"]).partial_upgrade());
-        assert!(!p(&["-Sy", "--", ]).partial_upgrade());
+        assert_eq!(p(&["-Sy", "-r", "/mnt", "nvim"]).targets, ["nvim"]);
+        assert_eq!(p(&["-Sy", "-r/mnt", "nvim"]).targets, ["nvim"]);
+    }
+
+    #[test]
+    fn keyrings_only_on_full_upgrades() {
+        assert!(p(&["-Syu"]).keyrings_first());
+        assert!(p(&["-Syyu", "nvim"]).keyrings_first());
+        assert!(!p(&["-Su"]).keyrings_first());
+        assert!(!p(&["-S", "nvim"]).keyrings_first());
+        assert!(!p(&["-Syu", "--root", "/mnt"]).keyrings_first());
+    }
+
+    #[test]
+    fn cache_clean_is_only_sc() {
+        assert!(p(&["-Sc"]).cache_clean());
+        assert!(!p(&["-Scc"]).cache_clean());
+        assert!(!p(&["-Sc", "nvim"]).cache_clean());
     }
 }

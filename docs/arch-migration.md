@@ -266,7 +266,7 @@ clash with pacman's flags.
 ### Safety
 
 - [ ] Runs as the user and elevates itself with `sudo` only when root is needed
-- [ ] Keyring first: before `-Syu`, update `archlinux-keyring` and `wired-keyring` if there's a
+- [x] Keyring first: before `-Syu`, update `archlinux-keyring` and `wired-keyring` if there's a
       newer one (same idea as `update_xbps_first`)
 - [ ] No partial upgrades: `-Sy pkg` without `u` is refused, with an explanation and the right
       command (`w -Syu pkg`). `--force-partial` for people who know
