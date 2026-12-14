@@ -153,7 +153,9 @@ New files (written in `packages/wired-base/`, waiting for the PKGBUILD):
 - [x] `/etc/profile.d/wired.sh`: `PATH=/usr/lib/wired/bin:$PATH`, plus the `fetch` greeting
 - [x] `/etc/sudoers.d/wired`: `secure_path` with `/usr/lib/wired/bin` first, so `sudo w` is ours
 - [x] `/usr/share/fish/vendor_conf.d/wired.fish`: the same `PATH` for fish
-- [x] `/etc/systemd/zram-generator.conf.d/wired.conf` (depends on `zram-generator`)
+- [x] `/usr/lib/systemd/zram-generator.conf.d/10-wired.conf` (depends on `zram-generator`).
+      zram-generator leaves `/etc` to the admin; an install without zram masks it with a link
+      to `/dev/null` in `/etc/systemd/zram-generator.conf.d/`
 - [ ] `/etc/pacman.d/wired-mirrorlist`
 - [x] `/usr/lib/systemd/network/80-wired-ether.network` and `80-wired-wlan.network`: DHCP on
       any cable or wireless interface, for systemd-networkd. NetworkManager ignores them
@@ -169,9 +171,10 @@ Hooks (in `packages/wired-base/hooks/`):
 Units:
 
 - [x] `wired-setup.service` (palette, issue)
-- [x] Wi-Fi: `wpa_supplicant@.service` from Arch, enabled per interface (`wifi` links
-      `/etc/wpa_supplicant/wpa_supplicant-<iface>.conf` to the shared config). The installer
-      still has to enable it
+- [x] Wi-Fi: `wired-wifi@.service` (wpa_supplicant with the shared
+      `/etc/wpa_supplicant/wpa_supplicant.conf`), started by `81-wired-wifi.rules` on every Wi-Fi
+      interface once that file exists. Not Arch's `wpa_supplicant@`: the live system names the
+      adapter `wlan0` and the installed one `wlp…`, so the installer can't enable it by name
 - [ ] The self-test
 
 ### `wired-keyring`
@@ -191,67 +194,114 @@ Most of the work, nearly all in `installer/src/install.rs`.
 
 ### Mirrors
 
-- [ ] `MIRRORS`: `geo.mirror.pkgbuild.com` by default, plus a few others; writes `mirrorlist`
-- [ ] The mirror check requests `core/os/x86_64/core.db` instead of running `xbps-query`
+- [x] `MIRRORS`: `geo.mirror.pkgbuild.com` by default, plus Fastly, Rackspace, UFSCar and
+      osbeck. The base URL only; `/$repo/os/$arch` is added (a custom URL may carry its own).
+      The installed `mirrorlist` gets the one picked, then the GeoDNS one as a fallback
+- [x] The mirror check is a `pacman -Sy` of `core` into a throwaway database in `/tmp` (the live
+      system has no curl), 30 s at most. A 404 means "not an Arch Linux mirror"
 
 ### Base install
 
-`install_base` becomes:
+`bootstrap` is now:
 
-1. Mount `proc`, `sys`, `dev` and `run` under `/mnt`. pacstrap does this, and scriptlets need it
-2. Write `/mnt/etc/pacman.conf` from a template: `core`, `extra`, the `[wired]` Include, and
-   `[multilib]` if Steam is picked
-3. `pacman --root /mnt --config … --gpgdir <live keyring> -Sy --noconfirm base dracut sudo
-   terminus-font fastfetch <firmware> <extras>`
-4. `pacman-key --init` and `--populate` inside the chroot
+1. Mount `proc`, `sys`, `dev` (+ `pts`, `shm`) and `run` under `/mnt`, as pacstrap does
+2. Install with pacman settings of its own, `/tmp/wired-install-pacman.conf`: `core`, `extra`
+   (and `multilib` for Steam) from the mirror, then the ISO's `[wired]` as `file://`
+3. `pacman --root /mnt --config … --gpgdir /etc/pacman.d/gnupg --cachedir /mnt/var/cache/…
+   --needed -Sy base dracut sudo wired-keyring terminus-font fastfetch wireless-regdb <firmware>
+   <extras>`.
+   The cache is on the new disk, not in the live system's RAM
+4. `pacman-key --init` and `--populate archlinux wired` inside the chroot (it's bash, the live
+   system has none), then `gpgconf --kill all`: the key generation leaves a gpg-agent that would
+   keep `/mnt` busy
+5. The new system's `pacman.conf` (`installer/pacman.conf`, plus `[multilib]` for Steam) is
+   written once `wired-base` is in: its `[wired]` includes `wired-mirrorlist`, which
+   `wired-base` owns
 
-- [ ] `install_base` as above
-- [ ] `XbpsProgress` becomes `PacmanProgress`: `--noprogressbar`, parse `(n/m) installing …` and
-      the download lines. Port the unit test with a real pacman transcript
+- [x] `bootstrap` as above
+- [x] `XbpsProgress` is `PacmanProgress`: `Packages (N)`, ` … downloading...` when each download
+      starts, `checking keyring...` once they're in, `installing …...`, then the post-transaction
+      hooks' `( i/n)`. Unit tests with real pacman 7.1 transcripts
+- [x] A failed command reports its last `error:` line; a long package list isn't repeated. A
+      signature error suggests a newer ISO (its keyring is older than the packager's key)
+- [x] Firmware: `linux-firmware-realtek` always (small, and Realtek network chips are
+      everywhere), `-amdgpu`, `-intel`, `-nvidia` by GPU, `-intel`, `-broadcom`, `-atheros`,
+      `-mediatek` by Wi-Fi (PCI and USB), `amd-ucode` or `intel-ucode` by CPU. `wired-strap`
+      makes the same choices. `NoExtract` keeps the microcode's `/boot` images off the ESP:
+      dracut puts the microcode in the initramfs
 
 ### Desktops
 
-- [ ] `DESKTOP_COMMON`: `polkit mesa vulkan-radeon vulkan-icd-loader pipewire wireplumber
-      pipewire-alsa pipewire-pulse xdg-user-dirs xdg-utils ttf-dejavu bluez bluez-utils`. No
-      dbus or elogind, systemd brings them
-- [ ] Per desktop, checked against `extra`:
+- [x] `DESKTOP_COMMON`: `polkit mesa vulkan-radeon vulkan-icd-loader pipewire wireplumber
+      pipewire-alsa pipewire-pulse pipewire-jack xdg-user-dirs xdg-utils ttf-dejavu bluez
+      bluez-utils`. `pipewire-jack` so nothing pulls in jack2. `vulkan-intel` or `vulkan-nouveau`
+      for those GPUs. No dbus or elogind, systemd brings them
+- [x] Per desktop, checked against `extra`:
 
 | Desktop | Packages |
 | --- | --- |
-| GNOME | `gnome-shell gdm gnome-control-center nautilus gnome-console gnome-text-editor networkmanager` |
-| KDE Plasma | `plasma-desktop sddm konsole dolphin plasma-nm networkmanager` |
-| Xfce | `xfce4 xorg-server lightdm lightdm-gtk-greeter networkmanager network-manager-applet xfce4-pulseaudio-plugin xfce4-whiskermenu-plugin pavucontrol` |
-| Sway | `sway foot wmenu greetd greetd-tuigreet wpa_supplicant` |
-| labwc | `labwc foot greetd greetd-tuigreet wpa_supplicant` |
-| None | `wpa_supplicant` |
+| GNOME | `gnome-shell gdm gnome-control-center gnome-keyring xdg-desktop-portal-gnome nautilus gnome-console gnome-text-editor networkmanager` |
+| KDE Plasma | `plasma-desktop sddm konsole dolphin plasma-nm plasma-pa kscreen powerdevil bluedevil networkmanager` |
+| Xfce | `xfce4 xfce4-notifyd xorg-server lightdm lightdm-gtk-greeter networkmanager network-manager-applet xfce4-pulseaudio-plugin xfce4-whiskermenu-plugin pavucontrol` |
+| Sway | `sway foot wmenu swaylock swayidle mako grim slurp xdg-desktop-portal-wlr greetd greetd-tuigreet` |
+| labwc | `labwc labwc-menu-generator foot fuzzel swaybg mako xdg-desktop-portal-wlr xdg-desktop-portal-gtk greetd greetd-tuigreet` |
+| None | (`wpa_supplicant` comes with the base when there's no NetworkManager) |
+
+- [x] PipeWire's user units are enabled by its own packages' scriptlets; the Void-era links into
+      `/usr/share/examples` are gone, and so is `exec pipewire` in Sway and labwc
+- [x] greetd: Arch's `greeter` user on tty1 (its unit takes tty1 over from getty), and
+      `tuigreet --cmd sway` without `dbus-run-session`: the user's systemd and D-Bus come from
+      logind now
 
 ### Services
 
-- [ ] Enable with `systemctl --root=/mnt enable`: the display manager, `NetworkManager` or
-      `systemd-networkd` + `systemd-resolved`, `bluetooth`, `wired-wifi` when needed,
-      `wired-setup`
-- [ ] Without NetworkManager, link `/etc/resolv.conf` to
+- [x] Enabled with `systemctl enable` inside the chroot (the live system has no systemctl): the
+      display manager, `NetworkManager` or `systemd-networkd` + `systemd-resolved`, `bluetooth`,
+      `systemd-timesyncd`, `wired-setup`
+- [x] Without NetworkManager, `/etc/resolv.conf` links to
       `/run/systemd/resolve/stub-resolv.conf`
-- [ ] Delete `enable_service`'s runit links, the elogind code and the greetd/sddm wrapper logic
-- [ ] Self-test as a oneshot unit; `sv status` checks become `systemctl is-active`
+- [x] Saved Wi-Fi needs nothing enabled: `wired-wifi@` starts from `wired-base`'s udev rule
+- [x] Swap other than zram: zram-generator's `10-wired.conf` masked with a link to `/dev/null`
+- [x] `enable_service`'s runit links, the elogind code and the greetd/sddm wrappers are gone
+- [x] Self-test as `wired-selftest.service` (`Type=exec`, so `systemctl is-system-running --wait`
+      in it doesn't wait for itself): no failed units (with their journal), the expected units
+      active, then the same disk, swap, snapshot, Steam and network checks. It also checks
+      Wired's key is in the new keyring
 
-### Locale and keymap
+### Locale, keymap and users
 
-- [ ] Locale through `locale.gen` + `locale-gen`
-- [ ] Keymap through `vconsole.conf`. `void_keymap` becomes a plain kbd name map (most names are
-      the same)
-- [ ] Drop `xbps-reconfigure`
+- [x] Locale through `locale.gen` + `locale-gen` (`C.UTF-8` is built into glibc)
+- [x] Keymap and font through `vconsole.conf`, always (the LUKS prompt reads it too).
+      `void_keymap` is `kbd_keymap`: same kbd names
+- [x] `xbps-reconfigure` is gone: pacman ran the scriptlets
+- [x] The user comes from `useradd -m -U -G wheel` in the chroot (gshadow, skel). Only `wheel`:
+      logind gives the seat's user the audio, video and input devices
 
 ### Steam
 
-- [ ] Enable `[multilib]`, install `steam lib32-mesa lib32-vulkan-radeon`, plus
-      `lib32-vulkan-intel` or `lib32-nvidia-utils` depending on the GPU
+- [x] `[multilib]`, then `steam lib32-mesa lib32-vulkan-radeon`, plus `lib32-vulkan-intel` or
+      `lib32-vulkan-nouveau` by GPU, in one transaction: steam needs a `lib32-vulkan-driver`,
+      and `--noconfirm` would otherwise pick any. Not `lib32-nvidia-utils`: 2.0 has no NVIDIA
+      driver
 
 ### The rest
 
-- [ ] `install.conf` keys stay the same; only `mirror`'s default changes
-- [ ] Error messages ("is it a Void Linux (glibc) repository?" and so on)
-- [ ] The review screen in `guided.rs` says "dhcpcd + wifi"; make it "systemd-networkd + wifi"
+- [x] `install.conf` keys stay the same; only `mirror`'s default changes (a local directory
+      still works, as `file://`)
+- [x] Error messages, the review screen ("systemd-networkd + wifi"), tips, help texts, the GUI
+- [x] Unattended installs in QEMU pass, install and first boot: `test/run.sh uefi none`,
+      `disks` (UEFI Btrfs + LUKS + swap file, BIOS Btrfs + swap partition, UEFI LUKS, UEFI no
+      swap) and `nonet`. Run with `MIRROR=https://geo.mirror.pkgbuild.com
+      OVMF=/usr/share/edk2/x64/OVMF.4m.fd`, until Phase 7 changes the defaults. They found: no
+      `/etc/mtab` in the live system (pacman's CheckSpace), no `/dev/fd` in its devtmpfs (bash's
+      `<(...)` in pacman-key and dracut), `cmp` missing from `base` (`wired-base` needs
+      `diffutils`), `wired-base` packaging `/etc/sudoers.d` as 755, no `wireless-regdb`, and the
+      self-test losing the serial port to a getty's vhangup
+- [ ] The desktop cases (`gnome`, `plasma`, `xfce`, `sway steam`, `labwc btrfs,luks`): 1–2 GB
+      of packages each. Deferred with Phase 7
+- [ ] The graphical installer, by hand in `vm.sh`
+- [ ] An old ISO's keyring: refresh `archlinux-keyring` before installing (the live system has
+      gpg but no `pacman-key`)
 
 ## Phase 4 — `w` on Arch
 
@@ -316,9 +366,14 @@ clash with pacman's flags.
 
 ## Phase 7 — tests and CI
 
+Deferred (2026-12-14). Wired has one user, me, and I test it by hand. A test runs only when a
+change really needs one. If Wired ever gets more users, this comes back.
+
 - [ ] `test/xbps-cache.py` becomes a pacman cache. Same idea: packages cached by name, `.db`
       always fetched fresh. Default upstream is an Arch mirror
-- [ ] `test/run.sh`: same cases; the Steam case enables `[multilib]`
+- [ ] `test/run.sh`: same cases; the Steam case enables `[multilib]`. Defaults to change: `OVMF`
+      (Arch's is `/usr/share/edk2/x64/OVMF.4m.fd`) and `MIRROR` (still Void's, through
+      `xbps-cache.py`)
 - [ ] New case, `upgrade`: install from the ISO, publish a bumped `linux-wired` and `wired-base`
       to a local repo, `w -Syu`, boot into the current and previous kernels, roll back a
       snapshot
@@ -337,7 +392,8 @@ clash with pacman's flags.
 
 ## Ready for 2.0 when
 
-- the full test matrix is green four Sundays in a row, `upgrade` included (same rule as 1.0)
+- the full test matrix is green four Sundays in a row, `upgrade` included (same rule as 1.0).
+  Only if Phase 7 comes back
 - nyx has been my daily driver on 2.0 for two weeks, with at least one `linux-wired` upgrade and
   one rollback
 - no known bugs in either installer
@@ -350,6 +406,6 @@ Or when I just feel like it. It's my distro.
 | --- | --- |
 | The previous-kernel hooks lose or leak module dirs | the `upgrade` test case; `wired-kernel` prunes |
 | udev pulled out of systemd misbehaves on the BusyBox live | fall back to archiso for the live system |
-| Arch renames or splits packages and the installer's lists break | the daily CI build and the weekly full matrix catch it fast |
+| Arch renames or splits packages and the installer's lists break | the installer's error names the package. While Phase 7 is deferred, nothing catches it sooner |
 | An old ISO ships an old `archlinux-keyring` | the installer and `w` update the keyring first |
 | Building Arch packages from Zorin | everything happens in the `archlinux:base-devel` container |
