@@ -285,7 +285,7 @@ clash with pacman's flags.
 - [x] `.pacnew` files listed after every transaction; `w pacnew` walks through them with
       `pacdiff` (from `pacman-contrib`)
 - [x] `w -Sc` keeps the last 2 versions (`paccache -rk2`) instead of pacman's default
-- [ ] `w doctor`: failed units, `.pacnew` files, orphans, ESP and cache space, keyring age,
+- [x] `w doctor`: failed units, `.pacnew` files, orphans, ESP and cache space, keyring age,
       whether the Wired repo is reachable. Output can be pasted into the hardware issue template
 - [ ] `--print` keeps working and shows the pacman commands
 

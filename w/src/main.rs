@@ -1,6 +1,8 @@
 use std::env;
+use std::fs;
 use std::io::{self, IsTerminal};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::SystemTime;
 
 unsafe extern "C" {
     fn geteuid() -> u32;
@@ -364,6 +366,221 @@ fn snapshot_report(before: Option<String>, ok: bool, out: &Out) {
     println!("  roll back with: w rollback {now}");
 }
 
+fn stdout(cmd: &mut Command) -> Option<String> {
+    let o = cmd.stderr(Stdio::null()).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+fn short(list: &[String]) -> String {
+    let mut s = list.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if list.len() > 3 {
+        s.push_str(", ...");
+    }
+    s
+}
+
+fn installed_version(name: &str) -> Option<String> {
+    let o = Command::new("pacman").args(["-Q", name]).stderr(Stdio::null()).output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&o.stdout).split_whitespace().nth(1).map(str::to_string)
+}
+
+fn days_old(path: &str) -> Option<u64> {
+    let m = fs::metadata(path).ok()?.modified().ok()?;
+    SystemTime::now().duration_since(m).ok().map(|d| d.as_secs() / 86400)
+}
+
+fn esp_mount() -> String {
+    fs::read_to_string("/etc/wired-boot.conf")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("ESP=").map(|v| v.trim().to_string()))
+        })
+        .unwrap_or("/boot".to_string())
+}
+
+fn repo_servers() -> Vec<String> {
+    let Ok(t) = fs::read_to_string("/etc/pacman.d/wired-mirrorlist") else {
+        return Vec::new();
+    };
+    t.lines()
+        .filter_map(|l| l.trim().strip_prefix("Server"))
+        .filter_map(|l| l.trim().strip_prefix('='))
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn expand(url: &str) -> String {
+    url.replace("$arch", env::consts::ARCH).replace("$repo", "wired")
+}
+
+fn fetch_ok(url: &str) -> Option<bool> {
+    let status = if have("curl") {
+        Command::new("curl")
+            .args(["-fsS", "--max-time", "5", "-o", "/dev/null", url])
+            .status()
+    } else if have("wget") {
+        Command::new("wget").args(["-q", "--spider", "--timeout=5", url]).status()
+    } else {
+        return None;
+    };
+    Some(status.is_ok_and(|s| s.success()))
+}
+
+struct Report {
+    fails: usize,
+}
+
+impl Report {
+    fn add(&mut self, out: &Out, label: &str, state: &str, detail: &str) {
+        if state == "fail" {
+            self.fails += 1;
+        }
+        let color = match state {
+            "ok" => "1;32",
+            "warn" => "1;33",
+            "fail" => "1;31",
+            _ => "0",
+        };
+        println!(
+            "{:<12} {} {}",
+            label,
+            out.paint(color, &format!("{state:<6}")),
+            detail
+        );
+    }
+}
+
+fn doctor(out: &Out) -> ExitCode {
+    let mut r = Report { fails: 0 };
+    out.step("w doctor");
+
+    match Command::new("systemctl")
+        .args(["--failed", "--no-legend", "--plain"])
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let list: Vec<String> = text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+                .collect();
+            if list.is_empty() {
+                r.add(out, "systemd", "ok", "no failed units");
+            } else {
+                r.add(out, "systemd", "fail", &format!("{} failed: {}", list.len(), short(&list)));
+            }
+        }
+        _ => r.add(out, "systemd", "skip", "systemctl isn't available"),
+    }
+
+    let pacnew = pacnew_files();
+    if pacnew.is_empty() {
+        r.add(out, "pacnew", "ok", "none");
+    } else {
+        r.add(out, "pacnew", "warn", &format!("{}: {}", pacnew.len(), short(&pacnew)));
+    }
+
+    let orphans: Vec<String> = stdout(Command::new("pacman").args(["-Qdtq"]))
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default();
+    if orphans.is_empty() {
+        r.add(out, "orphans", "ok", "none");
+    } else {
+        r.add(out, "orphans", "warn", &format!("{}: {}", orphans.len(), short(&orphans)));
+    }
+
+    let esp = esp_mount();
+    match stdout(Command::new("findmnt").args(["-no", "TARGET", esp.as_str()])) {
+        Some(t) if !t.trim().is_empty() => {
+            match stdout(Command::new("df").args(["-h", "--output=avail,pcent", esp.as_str()])) {
+                Some(d) => {
+                    let last: Vec<&str> =
+                        d.lines().last().unwrap_or("").split_whitespace().collect();
+                    let avail = last.first().copied().unwrap_or("?");
+                    let pcent = last
+                        .get(1)
+                        .and_then(|p| p.trim_end_matches('%').parse::<u32>().ok())
+                        .unwrap_or(0);
+                    let state = if pcent >= 90 { "warn" } else { "ok" };
+                    r.add(out, "ESP", state, &format!("{esp}: {avail} free ({pcent}% used)"));
+                }
+                None => r.add(out, "ESP", "skip", &format!("{esp}: can't read its space")),
+            }
+        }
+        _ => r.add(out, "ESP", "warn", &format!("{esp} isn't a mounted partition")),
+    }
+
+    let cache = "/var/cache/pacman/pkg";
+    let size = stdout(Command::new("du").args(["-sh", cache]))
+        .and_then(|s| s.split_whitespace().next().map(str::to_string));
+    let count = fs::read_dir(cache).ok().map(|d| {
+        d.filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".pkg.tar"))
+            .count()
+    });
+    match (size, count) {
+        (Some(s), Some(n)) => r.add(out, "cache", "ok", &format!("{s} in {n} packages")),
+        (Some(s), None) => r.add(out, "cache", "ok", &s),
+        _ => r.add(out, "cache", "skip", &format!("can't read {cache}")),
+    }
+
+    let mut keyrings = Vec::new();
+    let mut keyring_state = "ok";
+    for (name, file) in [
+        ("archlinux-keyring", "/usr/share/pacman/keyrings/archlinux.gpg"),
+        ("wired-keyring", "/usr/share/pacman/keyrings/wired.gpg"),
+    ] {
+        match installed_version(name) {
+            None => keyrings.push(format!("{name}: not installed")),
+            Some(ver) => match days_old(file) {
+                Some(d) => {
+                    if d > 90 {
+                        keyring_state = "warn";
+                    }
+                    keyrings.push(format!("{name} {ver} ({d} days old)"));
+                }
+                None => keyrings.push(format!("{name} {ver}")),
+            },
+        }
+    }
+    r.add(out, "keyrings", keyring_state, &keyrings.join(", "));
+
+    let servers = repo_servers();
+    if servers.is_empty() {
+        r.add(out, "repo [wired]", "warn", "no /etc/pacman.d/wired-mirrorlist");
+    } else {
+        let mut result: Option<Result<String, String>> = None;
+        for s in servers.iter().take(2) {
+            let url = expand(s);
+            match fetch_ok(&format!("{}/wired.db", url.trim_end_matches('/'))) {
+                Some(true) => {
+                    result = Some(Ok(url));
+                    break;
+                }
+                Some(false) => result = Some(Err(url)),
+                None => {
+                    result = None;
+                    break;
+                }
+            }
+        }
+        match result {
+            Some(Ok(u)) => r.add(out, "repo [wired]", "ok", &u),
+            Some(Err(u)) => r.add(out, "repo [wired]", "fail", &format!("{u} isn't reachable")),
+            None => r.add(out, "repo [wired]", "skip", "curl or wget isn't available"),
+        }
+    }
+
+    if r.fails == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
 fn after_transaction(p: &Pacman, out: &Out) {
     if p.query || p.deptest {
         return;
@@ -382,6 +599,9 @@ fn after_transaction(p: &Pacman, out: &Out) {
 fn run_subcommand(name: &str, rest: &[String], out: &Out) -> Option<ExitCode> {
     if name == "pacnew" {
         return Some(pacnew(out));
+    }
+    if name == "doctor" {
+        return Some(doctor(out));
     }
     let (prog, argv) = match name {
         "kernel" => (
@@ -561,6 +781,15 @@ mod tests {
         assert!(p(&["-Rns", "nvim"]).snapshot_hint());
         assert!(!p(&["-Q"]).snapshot_hint());
         assert!(!p(&["-S", "nvim", "--root", "/mnt"]).snapshot_hint());
+    }
+
+    #[test]
+    fn mirror_variables() {
+        assert_eq!(
+            expand("https://example.test/arch/$arch"),
+            format!("https://example.test/arch/{}", env::consts::ARCH)
+        );
+        assert_eq!(expand("https://example.test/$repo/x"), "https://example.test/wired/x");
     }
 
     #[test]
