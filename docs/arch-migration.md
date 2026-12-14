@@ -90,12 +90,13 @@ first time on it.
 - [x] Settle the open decisions (version, live system, network, headers)
 - [x] New GPG key for packages and the repo, since pacman can't use the xbps RSA key. The
       private key goes next to the current one in `~/wired/keys`
-- [ ] Repo layout: `…/arch/x86_64/` for 2.0. The xbps repo in `…/x86_64/` stays, read-only,
+- [x] Repo layout: `…/arch/x86_64/` for 2.0. The xbps repo in `…/x86_64/` stays, read-only,
       for 1.x
 - [ ] `wired-mirrorlist`: friend's server first, R2 second. pacman tries `Server` lines in
       order, so the fallback to R2 comes for free
-- [ ] Build environment: Arch packages can't be built on Zorin directly, so `build.sh` uses an
-      `archlinux:base-devel` container (podman or docker). CI does the same
+- [x] ~~Build environment: Arch packages can't be built on Zorin directly, so `build.sh` uses an
+      `archlinux:base-devel` container (podman or docker). CI does the same~~ Not needed: the
+      build host runs Arch now. CI would still need the container (Phase 7)
 
 ## Phase 1 — build and live ISO
 
@@ -125,17 +126,17 @@ If this gets ugly, that's the argument for archiso.
 
 ### `linux-wired`
 
-- [ ] `packages/linux-wired/PKGBUILD`, built from `kernel/wired.config`. Modules and `vmlinuz`
+- [x] `packages/linux-wired/PKGBUILD`, built from `kernel/wired.config`. Modules and `vmlinuz`
       go in `/usr/lib/modules/$KVER/` as now, plus `pkgbase`
-- [ ] `pkgrel` comes from `kernel/revisions`
+- [x] `pkgrel` comes from `kernel/revisions`
 
 ### The previous kernel
 
 pacman deletes the old version's files on upgrade; xbps' `preserve` didn't. Two hooks fix that:
 
-- [ ] `40-wired-kernel-save.hook` (PreTransaction, Upgrade of `linux-wired`): copy the running
+- [x] `40-wired-kernel-save.hook` (PreTransaction, Upgrade of `linux-wired`): copy the running
       and the newest `/usr/lib/modules/<ver>` to `/usr/lib/modules/.wired-save/<ver>`
-- [ ] `90-wired-kernel.hook` (PostTransaction): move the saved dirs back (now unowned), then run
+- [x] `90-wired-kernel.hook` (PostTransaction): move the saved dirs back (now unowned), then run
       `wired-kernel update`, which already prunes anything older than current + previous
 - [ ] Test upgrade, downgrade, reinstall and removal
 
@@ -143,20 +144,21 @@ This is the trickiest part of the move.
 
 ### `wired-base`
 
-- [ ] `packages/wired-base/PKGBUILD` with what `build.sh` installs today, minus the runit and
+- [x] `packages/wired-base/PKGBUILD` with what `build.sh` installs today, minus the runit and
       xbps files
-- [ ] `wired-base.install` replaces `INSTALL` (glib schemas, dconf)
+- [x] ~~`wired-base.install` replaces `INSTALL` (glib schemas, dconf)~~ Not needed: Arch's
+      `glib2` and `dconf` ship pacman hooks that compile the schemas and update dconf
 
 New files (written in `packages/wired-base/`, waiting for the PKGBUILD):
 
-- [ ] `/usr/bin/wired-pkg`, and `/usr/lib/wired/bin/w` pointing at it
+- [x] `/usr/bin/wired-pkg`, and `/usr/lib/wired/bin/w` pointing at it
 - [x] `/etc/profile.d/wired.sh`: `PATH=/usr/lib/wired/bin:$PATH`, plus the `fetch` greeting
 - [x] `/etc/sudoers.d/wired`: `secure_path` with `/usr/lib/wired/bin` first, so `sudo w` is ours
 - [x] `/usr/share/fish/vendor_conf.d/wired.fish`: the same `PATH` for fish
 - [x] `/usr/lib/systemd/zram-generator.conf.d/10-wired.conf` (depends on `zram-generator`).
       zram-generator leaves `/etc` to the admin; an install without zram masks it with a link
       to `/dev/null` in `/etc/systemd/zram-generator.conf.d/`
-- [ ] `/etc/pacman.d/wired-mirrorlist`
+- [x] `/etc/pacman.d/wired-mirrorlist`
 - [x] `/usr/lib/systemd/network/80-wired-ether.network` and `80-wired-wlan.network`: DHCP on
       any cable or wireless interface, for systemd-networkd. NetworkManager ignores them
 
@@ -175,7 +177,7 @@ Units:
       `/etc/wpa_supplicant/wpa_supplicant.conf`), started by `81-wired-wifi.rules` on every Wi-Fi
       interface once that file exists. Not Arch's `wpa_supplicant@`: the live system names the
       adapter `wlan0` and the installed one `wlp…`, so the installer can't enable it by name
-- [ ] The self-test
+- [x] The self-test
 
 ### `wired-keyring`
 
@@ -185,7 +187,7 @@ Units:
 
 ### Publishing
 
-- [ ] Move the publish script from `~/wired` into the repo as `repo/publish.sh`: `makepkg
+- [x] Move the publish script from `~/wired` into the repo as `repo/publish.sh`: `makepkg
       --sign`, `repo-add -s -v`, upload with rclone to both remotes
 
 ## Phase 3 — installer
@@ -318,10 +320,10 @@ clash with pacman's flags.
 
 ### Safety
 
-- [ ] Runs as the user and elevates itself with `sudo` only when root is needed
+- [x] Runs as the user and elevates itself with `sudo` only when root is needed
 - [x] Keyring first: before `-Syu`, update `archlinux-keyring` and `wired-keyring` if there's a
       newer one (same idea as `update_xbps_first`)
-- [ ] No partial upgrades: `-Sy pkg` without `u` is refused, with an explanation and the right
+- [x] No partial upgrades: `-Sy pkg` without `u` is refused, with an explanation and the right
       command (`w -Syu pkg`). `--force-partial` for people who know
 - [x] News: before `-Syu`, read Arch's news feed and Wired's, show what's newer than the last
       full upgrade in `/var/log/pacman.log`, and ask to continue. `w news` shows them anytime
@@ -330,8 +332,8 @@ clash with pacman's flags.
 ### Snapshots and kernels
 
 - [x] Print the snapshot the hook took. If pacman fails, print the exact rollback command
-- [ ] `w rollback [name]` runs `wired-snapshot rollback`
-- [ ] `w kernel` lists the current, previous and running kernels (`wired-kernel list`)
+- [x] `w rollback [name]` runs `wired-snapshot rollback`
+- [x] `w kernel` lists the current, previous and running kernels (`wired-kernel list`)
 
 ### Upkeep
 
@@ -340,7 +342,7 @@ clash with pacman's flags.
 - [x] `w -Sc` keeps the last 2 versions (`paccache -rk2`) instead of pacman's default
 - [x] `w doctor`: failed units, `.pacnew` files, orphans, ESP and cache space, keyring age,
       whether the Wired repo is reachable. Output can be pasted into the hardware issue template
-- [ ] `--print` keeps working and shows the pacman commands
+- [x] `--print` keeps working and shows the pacman commands
 
 ### Later
 
@@ -355,12 +357,12 @@ clash with pacman's flags.
 
 ## Phase 6 — site
 
-- [ ] `build.py` `REPOS`: `wired` (pacman `wired.db`), and `core`, `extra`, `multilib` from an
+- [x] `build.py` `REPOS`: `wired` (pacman `wired.db`), and `core`, `extra`, `multilib` from an
       Arch mirror
-- [ ] A parser for pacman `.db` files (a tar of `desc` files) instead of xbps plists
-- [ ] `packages.js`: labels, links to `archlinux.org/packages/<repo>/x86_64/<name>/` and the
+- [x] A parser for pacman `.db` files (a tar of `desc` files) instead of xbps plists
+- [x] `packages.js`: labels, links to `archlinux.org/packages/<repo>/x86_64/<name>/` and the
       GitLab packaging repo, and "comes unchanged from Arch Linux, report it there"
-- [ ] Texts: "on a Void Linux base" becomes Arch, Void Handbook links become ArchWiki, "not
+- [x] Texts: "on a Void Linux base" becomes Arch, Void Handbook links become ArchWiki, "not
       affiliated with Arch Linux" and a trademark line for Arch
 - [ ] A news post announcing 2.0 and the end of the Void base
 
@@ -369,9 +371,9 @@ clash with pacman's flags.
 Deferred (2026-12-14). Wired has one user, me, and I test it by hand. A test runs only when a
 change really needs one. If Wired ever gets more users, this comes back.
 
-- [ ] `test/xbps-cache.py` becomes a pacman cache. Same idea: packages cached by name, `.db`
+- [x] `test/xbps-cache.py` becomes a pacman cache. Same idea: packages cached by name, `.db`
       always fetched fresh. Default upstream is an Arch mirror
-- [ ] `test/run.sh`: same cases; the Steam case enables `[multilib]`. Defaults to change: `OVMF`
+- [x] `test/run.sh`: same cases; the Steam case enables `[multilib]`. Defaults to change: `OVMF`
       (Arch's is `/usr/share/edk2/x64/OVMF.4m.fd`) and `MIRROR` (still Void's, through
       `xbps-cache.py`)
 - [ ] New case, `upgrade`: install from the ISO, publish a bumped `linux-wired` and `wired-base`
@@ -383,10 +385,12 @@ change really needs one. If Wired ever gets more users, this comes back.
 ## Phase 8 — docs and release
 
 - [ ] README, ROADMAP (a 2.0 section linking here), CHANGELOG, SUPPORT.md (1.x end-of-life
-      date), CREDITS (Arch Linux, pacman, pacman-static), the issue template
-- [ ] `os-release`: `ID=wired`, `ID_LIKE=arch`, `VERSION_CODENAME=girls`; `wired-release`:
+      date), CREDITS (Arch Linux, pacman, pacman-static), the issue template. All rewritten for
+      2.0rc1, with notices on top for what isn't settled: SUPPORT.md still has no 1.x
+      end-of-life date, no kernel update policy and no promise for later majors
+- [x] `os-release`: `ID=wired`, `ID_LIKE=arch`, `VERSION_CODENAME=girls`; `wired-release`:
       `BASE="Arch Linux"`
-- [ ] `fetch`: package count from `pacman -Qq`, drop the xbps branch
+- [x] `fetch`: package count from `pacman -Qq`, drop the xbps branch
 - [ ] `./build.sh release` publishes to both remotes
 
 
@@ -408,4 +412,4 @@ Or when I just feel like it. It's my distro.
 | udev pulled out of systemd misbehaves on the BusyBox live | fall back to archiso for the live system |
 | Arch renames or splits packages and the installer's lists break | the installer's error names the package. While Phase 7 is deferred, nothing catches it sooner |
 | An old ISO ships an old `archlinux-keyring` | the installer and `w` update the keyring first |
-| Building Arch packages from Zorin | everything happens in the `archlinux:base-devel` container |
+| Building Arch packages from Zorin | gone: the build host runs Arch now. CI would use the `archlinux:base-devel` container |

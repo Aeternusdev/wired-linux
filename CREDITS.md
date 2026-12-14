@@ -8,12 +8,14 @@ listed here with the license each one ships under. Nothing below is relicensed b
 | Project | Used for | License |
 |---|---|---|
 | [Linux](https://kernel.org) | the `linux-wired` kernel | GPL-2.0 |
-| [Void Linux](https://voidlinux.org) | the base system, xbps and the packages installed on top of it | each package keeps its own |
+| [Arch Linux](https://archlinux.org) | the base system, pacman, systemd and the packages installed on top of it | each package keeps its own |
+| [pacman](https://gitlab.archlinux.org/pacman/pacman) | package management, and what `w` runs | GPL-2.0-or-later |
+| [systemd](https://systemd.io) | init and services of installed systems; its udev runs on the live system | LGPL-2.1-or-later / GPL-2.0-or-later |
 | [linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware) | GPU and Wi-Fi firmware on the ISO and installed systems | per file, see `LICENSE.*` next to the blobs; some are not free software |
 | [Limine](https://github.com/limine-bootloader/limine) | bootloader of installed systems | BSD-2-Clause |
 | [GRUB](https://www.gnu.org/software/grub/) | bootloader of the live ISO | GPL-3.0-or-later |
 | [BusyBox](https://busybox.net) | userland of the live system | GPL-2.0 |
-| [eudev](https://github.com/eudev-project/eudev), [libinput](https://gitlab.freedesktop.org/libinput/libinput), [libxkbcommon](https://xkbcommon.org), [fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) | input and fonts for the graphical installer | GPL-2.0 / MIT |
+| [libinput](https://gitlab.freedesktop.org/libinput/libinput), [libxkbcommon](https://xkbcommon.org), [fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) | input and fonts for the graphical installer | MIT |
 | [wpa_supplicant](https://w1.fi/wpa_supplicant/), [iw](https://wireless.wiki.kernel.org/en/users/documentation/iw) | Wi-Fi in the live system | BSD-3-Clause / ISC |
 | [cryptsetup](https://gitlab.com/cryptsetup/cryptsetup), [btrfs-progs](https://github.com/kdave/btrfs-progs), [util-linux](https://github.com/util-linux/util-linux) | disks and encryption in the installer | GPL-2.0 |
 
@@ -38,5 +40,6 @@ listed here with the license each one ships under. Nothing below is relicensed b
 
 ## Thanks
 
-To the Void Linux maintainers, whose packages and tooling Wired Linux stands on, and to everyone
-who tested the ISO on real hardware.
+To the Arch Linux maintainers, whose packages and tooling Wired Linux stands on since 2.0; to the
+Void Linux maintainers, whose base carried 1.x; and to everyone who tested the ISO on real
+hardware.

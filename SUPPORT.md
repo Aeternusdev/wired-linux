@@ -1,32 +1,40 @@
 # Support policy
 
+> [!CAUTION]
+> Draft for 2.0. Three things here aren't decided yet:
+>
+> - **When 1.x stops getting updates.** There's no end-of-life date for the Void-based 1.x.
+> - **How `linux-wired` follows Linux.** 2.0 builds Linux 7.3 from Linus' release. Whether point
+>   releases (7.3.y) go out too, and when a new mainline version replaces the current one, isn't
+>   settled. The section below says what the package does today.
+> - **What's promised for 3.0 and later**, now that "never reinstall" is gone.
+
 Wired is maintained by one person, so keep expectations modest.
 
 ## Which versions get updates
 
-Wired is rolling, like Void. There's one repo, and `w -Syu` always gets you the newest
+Wired is rolling, like Arch. There's one repo, and `w -Syu` always gets you the newest
 `wired-base` and `linux-wired`; old revisions are removed when new ones go up. Only the newest
 version is supported. Version numbers mark ISOs and changes, not separate branches.
 
 ## The kernel
 
-`linux-wired` tracks the newest stable series from Greg Kroah-Hartman's tree.
+`linux-wired` is built from Linus' tree, today Linux 7.3, with Wired's config.
 
-- Point releases go out as they come.
-- A new series replaces the current one at its .3 release, if the tests pass, or earlier if the
-  current one goes EOL.
 - The previous kernel always stays in the boot menu.
+- A config-only fix goes out as a new package revision of the same version.
 
 ## The rest of the system
 
-Everything except `linux-wired` and `wired-base` comes unchanged from Void, so bugs there go to
-[Void](https://github.com/void-linux/void-packages/issues). If you can't tell whose bug it is,
-open an issue here.
+Everything except `linux-wired`, `wired-base` and `wired-keyring` comes unchanged from Arch, so
+bugs there go to [Arch's packaging](https://gitlab.archlinux.org/archlinux/packaging/packages)
+(each package has its own issue tracker there). If you can't tell whose bug it is, open an issue
+here.
 
 ## Security
 
-I try to ship a new `linux-wired` within a week of a stable release with security fixes, but no
-promises. Other packages get their fixes through Void.
+I try to ship a new `linux-wired` within a week of a kernel release with security fixes, but no
+promises. Other packages get their fixes through Arch.
 
 For security problems in Wired itself (`w`, the installers, `wired-base`, the build, repo
 signing), use **Report a vulnerability** in the Security tab instead of a public issue.
@@ -38,10 +46,8 @@ updates. Upgrading should never require a reinstall; if a manual step is ever ne
 [CHANGELOG.md](CHANGELOG.md) will say so.~~
 
 That rule lasted exactly one major version. 2.0 swaps Void for Arch, and `w -Syu` can't turn
-runit and xbps into systemd and pacman, so getting there means reinstalling. "Never" turned out
-to be a strong word. This section gets rewritten once the
-[migration](https://github.com/Aeternusdev/wired-linux/blob/arch-base/docs/arch-migration.md) is done, hopefully with a promise I can
-actually keep.
+runit and xbps into systemd and pacman, so getting there means reinstalling: back up `/home` and
+install from a 2.0 ISO. "Never" turned out to be a strong word.
 
 ## What is supported
 
@@ -49,13 +55,13 @@ actually keep.
 - GNOME, KDE Plasma, Xfce, Sway, labwc, or no desktop
 - installs done with Wired's installers or by following the docs
 
-The full test matrix runs in a VM every Sunday. Tested real hardware is listed in the README
-under Hardware support.
+Tested real hardware is listed in the README under Hardware support. The install tests in a VM
+(`test/run.sh`) run by hand for now.
 
 ## What is not supported
 
 - systems holding back `wired-base` or `linux-wired`
+- partial upgrades (`pacman -Sy pkg` without `-u`; `w` refuses them)
 - other kernels
-- Void's 32-bit and musl variants
 
 These might work, but I won't treat problems there as Wired bugs.

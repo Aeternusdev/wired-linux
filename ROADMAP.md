@@ -1,9 +1,9 @@
 # Wired Linux roadmap
 
 > [!CAUTION]
-> Most of the things here only report Wired 1.x versions.
-> It WILL be rewritten in the very near future, so expect A LOT of changes
-> to it (if i don't get lazy, that is)
+> Everything down to 1.1 is 1.x's history, on Void: names like xbps, runit and elogind are what
+> 1.x used. 2.0 moves to Arch; its section is near the end, and its detailed plan is in
+> [docs/arch-migration.md](docs/arch-migration.md). What comes after 2.0 isn't planned yet.
 
 
 1.0 is mostly about updates, recovery and unattended testing, not new features.
@@ -108,8 +108,21 @@ Yeah so, I lied about it. I'm sorry.
 ## 2.0 — Arch Linux base
 
 *Girls* moves from Void, runit and xbps to Arch, systemd and pacman. Kernel, installers, Limine,
-snapshots and `w` stay. Getting there from 1.x means reinstalling. Work happens on the
-`arch-base` branch, and so does the [plan](https://github.com/Aeternusdev/wired-linux/blob/arch-base/docs/arch-migration.md), phase by phase.
+snapshots and `w` stay. Getting there from 1.x means reinstalling. The
+[plan](docs/arch-migration.md) has every phase in detail.
+
+- [x] Build: the live ISO from Arch's packages, with pacman, its keyring and systemd's udev
+- [x] Packages: `linux-wired`, `wired-base` and `wired-keyring` as PKGBUILDs, in a signed pacman
+      repository on R2
+- [x] Installers: `wired-install` installs Arch's base with pacman; console installs pass in QEMU
+      (BIOS and UEFI, ext4, Btrfs, LUKS, every swap kind)
+- [x] `w` on pacman: no partial upgrades, keyrings first, news, snapshots, `.pacnew`, `w doctor`
+- [x] Manual install tools (`wired-strap` and the guide)
+- [x] Docs and the website describe the Arch base; version 2.0rc1
+- [ ] Desktops, Steam and the graphical installer, tried on 2.0
+- [ ] A second mirror for `[wired]`
+- [ ] ISO signing key for 2.0, and the 2.0rc1 release
+- [ ] Test runs and CI on Arch (deferred: one user, who tests by hand)
 
 ## After 2.0
 I don't even know anymore dude

@@ -2,10 +2,10 @@
 
 # Wired Linux
 
-**A small Linux distribution on a Void Linux (glibc) base.**
+**A small Linux distribution on an Arch Linux base.**
 
 [![test](https://github.com/Aeternusdev/wired-linux/actions/workflows/test.yml/badge.svg)](https://github.com/Aeternusdev/wired-linux/actions/workflows/test.yml)
-![version](https://img.shields.io/badge/version-1.0rc2-blue)
+![version](https://img.shields.io/badge/version-2.0rc1-blue)
 ![arch](https://img.shields.io/badge/arch-x86__64-lightgrey)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
@@ -16,13 +16,24 @@
 ---
 
 > [!CAUTION]
-> This is `arch-base`, where 2.0 (*Girls*) is being moved to Arch Linux. Nothing here is
-> finished, and the rest of this README still describes 1.x on Void until each part is ported.
-> The plan is in [docs/arch-migration.md](docs/arch-migration.md); the release is on `main`.
+> This README describes 2.0rc1 (*Girls*), the first release on Arch Linux, and it isn't
+> released yet. The newest ISO you can download is 1.0rc2, on Void. Still unconfirmed:
+>
+> - **Tested on 2.0:** in QEMU, only console installs (UEFI and BIOS, ext4 and Btrfs, LUKS, every
+>   swap kind, no network). The desktops, Steam, the graphical installer and real hardware haven't
+>   been tried on 2.0 yet.
+> - **The kernel's update policy:** `linux-wired` now builds Linux 7.3 from Linus' release. Whether
+>   it follows point releases or only new mainline versions isn't settled.
+> - **ISO signing:** the release still signs `SHA256SUMS` with 1.x's RSA key. It may move to the
+>   GPG key that signs the packages.
+> - **The second mirror:** the `[wired]` repository is only on R2 for now.
+> - **The screenshots and minimum sizes** are from 1.x.
+>
+> The migration plan is in [docs/arch-migration.md](docs/arch-migration.md).
 
-Wired is Void Linux's `base-system`, runit and xbps with its own kernel (`linux-wired`, built
-from the stable tree with a custom config) and its own installers. It ships as a hybrid ISO
-for BIOS and UEFI.
+Wired is Arch Linux's `base`, systemd and pacman with its own kernel (`linux-wired`, built from
+Linus' tree with a custom config), its own installers and a package manager front-end, `w`. It
+ships as a hybrid ISO for BIOS and UEFI.
 
 > [!WARNING]
 > One person maintains this and it's still young. Keep backups. See [ROADMAP.md](ROADMAP.md).
@@ -40,36 +51,38 @@ for BIOS and UEFI.
 
 ![GNOME on Wired Linux, with fetch in a terminal](docs/screenshots/gnome-fetch.png)
 
-<sub>1.0rc2 in QEMU.</sub>
+<sub>1.0rc2 (Void base) in QEMU.</sub>
 
 ## Highlights
 
 - Graphical installer (`wired-install-gui`, draws straight on the GPU, mouse/keyboard/Wi-Fi)
   and a TUI one (`wired-install`) that can also run unattended
-- GNOME, KDE Plasma, Xfce, Sway, labwc or console only, with PipeWire, Mesa, elogind and polkit
-  set up
-- Btrfs with a snapshot before every upgrade, and a rollback command
+- GNOME, KDE Plasma, Xfce, Sway, labwc or console only, with PipeWire, Mesa and polkit set up
+- Btrfs with a snapshot before every pacman transaction, and a rollback command
 - LUKS2 full-disk encryption
-- `w`, a pacman-style front-end for xbps (`w -Syu`), with all of Void's repos
+- `w`: pacman with safety checks (no partial upgrades, keyrings first, news before upgrading),
+  snapshots and upkeep commands. All of Arch's repositories
 - The kernel is a package; the previous one stays in the boot menu
 - Limine, which also chainloads other systems on the ESP
 - amdgpu firmware on the live ISO, so AMD GPUs work right away
 - Wi-Fi on the live system (`wifi`)
-- Signed packages and ISOs, from Wired's own xbps repo alongside Void's
+- Signed packages from Wired's own pacman repository, listed after Arch's
 
 ## Download
 
-| Version | Architecture | Size | Notes |
-|---|---|---|---|
-| **[1.0rc2](https://repo.lainiwakura.cc/iso/1.0rc2/wired-linux-1.0rc2.iso)** | x86_64 | 225 MB | 1.0 release candidate, [release notes](CHANGELOG.md) |
-| [0.9.2](https://repo.lainiwakura.cc/iso/0.9.2/wired-linux-0.9.2.iso) | x86_64 | 240 MB | [Release notes](CHANGELOG.md) |
+| Version | Base | Architecture | Size | Notes |
+|---|---|---|---|---|
+| 2.0rc1 | Arch Linux | x86_64 | | not released yet |
+| **[1.0rc2](https://repo.lainiwakura.cc/iso/1.0rc2/wired-linux-1.0rc2.iso)** | Void Linux | x86_64 | 225 MB | 1.0 release candidate, [release notes](CHANGELOG.md) |
+| [0.9.2](https://repo.lainiwakura.cc/iso/0.9.2/wired-linux-0.9.2.iso) | Void Linux | x86_64 | 240 MB | [Release notes](CHANGELOG.md) |
 
-[`latest.json`](https://repo.lainiwakura.cc/iso/latest.json) points at the newest release.
+[`latest.json`](https://repo.lainiwakura.cc/iso/latest.json) points at the newest release. 1.x
+systems can't upgrade to 2.0 with `w -Syu`; see [SUPPORT.md](SUPPORT.md#major-versions).
 
 ### Versions and codenames
 
 Major versions are named after the layers of *Serial Experiments Lain*, in order. 1.x is
-*Weird* (`VERSION_CODENAME=weird`).
+*Weird*, 2.x is *Girls* (`VERSION_CODENAME=girls`).
 
 | Major | Codename | Major | Codename | Major | Codename |
 |---|---|---|---|---|---|
@@ -81,7 +94,7 @@ Major versions are named after the layers of *Serial Experiments Lain*, in order
 
 ### Verify the download
 
-`SHA256SUMS` is signed with the repo key ([repo/wired-repo.pub.pem](repo/wired-repo.pub.pem),
+`SHA256SUMS` is signed with the release key ([repo/wired-repo.pub.pem](repo/wired-repo.pub.pem),
 also on the release server):
 
 ```sh
@@ -105,7 +118,7 @@ Ventoy works too.
 ### 2. Boot it
 
 The graphical installer starts by itself, or the text one if it can't. You need internet
-(cable, or Wi-Fi with `wifi`) since packages come from Void's mirrors.
+(cable, or Wi-Fi with `wifi`) since packages come from Arch's mirrors.
 
 ### 3. Pick an install method
 
@@ -129,16 +142,31 @@ Per-desktop minimum root sizes are under [Desktops](#desktops).
 
 ### Package management: `w`
 
-`w` wraps [xbps](https://github.com/void-linux/xbps) with pacman-style flags. `w -h` lists them.
+`w` is pacman: its flags pass straight through (`w -h` lists Wired's additions). On top of
+pacman it:
+
+- refuses partial upgrades (`-Sy pkg` without `u`) and says what to run instead
+  (`--force-partial` overrides)
+- updates `archlinux-keyring` and `wired-keyring` first on `-Syu`
+- shows Arch's and Wired's news newer than your last full upgrade, and asks before upgrading
+- prints the snapshot it took and, if pacman fails, the rollback command
+- tells you to reboot after a kernel, systemd, glibc or GPU stack upgrade
+- lists new `.pacnew` files after each transaction
+- keeps the last 2 versions on `-Sc` (`paccache -rk2`)
+- runs as your user and asks `sudo` only when root is needed
 
 ```sh
 w -S nvim git        # install           w -Ss editor   # search repos
 w -Syu               # full upgrade      w -Qi nvim     # package info
 w -Rns nvim          # remove + deps     w -Qo /usr/bin/nvim
-w -Qdtq | w -Rns -   # drop orphans      w --print -Syu # show the xbps commands
+w -Qdtq | w -Rns -   # drop orphans      w --print -Syu # show the pacman commands
+w news               # the news feeds    w pacnew       # merge .pacnew files (pacdiff)
+w kernel             # installed kernels w rollback     # wired-snapshot rollback
+w doctor             # failed units, .pacnew, orphans, ESP and cache space, keyring age, repo
 ```
 
-It lives in `/usr/local/bin/w` because `procps-ng` already has `/usr/bin/w`. Use `who` for that.
+The binary is `/usr/bin/wired-pkg`; `w` is `/usr/lib/wired/bin/w`, first in `PATH` (and in
+sudo's `secure_path`), because `procps-ng` already has `/usr/bin/w`. Use `who` for that one.
 
 ### Wi-Fi
 
@@ -152,13 +180,15 @@ wifi status                   # wifi forget "Home"
 ```
 
 Saved networks are copied to the installed system: into NetworkManager on GNOME, KDE and Xfce,
-or into `/etc/wpa_supplicant/wpa_supplicant.conf` (`wired-wifi` service) on Sway, labwc and
-console installs, where `sudo wifi connect ...` keeps working.
+or into `/etc/wpa_supplicant/wpa_supplicant.conf` on Sway, labwc and console installs. There a
+udev rule starts `wired-wifi@<interface>.service` for every Wi-Fi card once that file exists,
+systemd-networkd does DHCP, and `sudo wifi connect ...` keeps working.
 
 ### Snapshots (Btrfs)
 
-`w -Syu` snapshots `/` (read-only) before upgrading, if there's anything to upgrade. The last 5
-automatic snapshots are kept. `/home` is its own subvolume and isn't affected.
+On Btrfs, a pacman hook snapshots `/` (read-only) before every transaction that installs,
+upgrades or removes something, with `w` or plain `pacman`. The last 5 automatic snapshots are
+kept (`WIRED_SNAPSHOT_KEEP`). `/home` is its own subvolume and isn't affected.
 
 ```sh
 wired-snapshot                      # list
@@ -176,13 +206,15 @@ mount the top level (`mount -o subvolid=5`), move `@` aside, then
 
 ### Kernel updates
 
-`linux-wired` is a normal package. Its hooks run `wired-kernel`, which:
+`linux-wired` is a normal package. pacman deletes an old version's files on upgrade, so two hooks
+from `wired-base` keep the previous kernel: before the upgrade, `40-wired-kernel-save.hook`
+copies the running and newest `/usr/lib/modules/<version>` aside; after it,
+`90-wired-kernel.hook` puts them back and runs `wired-kernel`, which:
 
 - copies the newest and previous kernels (and the running one, if older) to the ESP and builds
   their initramfs with dracut
 - writes `limine.conf` with *Wired Linux* (newest) and *Wired Linux (previous kernel …)*
-- removes older kernels from the ESP and `/usr/lib/modules` (the package is marked "preserve" so
-  xbps leaves this to `wired-kernel`)
+- removes older kernels from the ESP and `/usr/lib/modules`
 
 | File / command | Purpose |
 |---|---|
@@ -221,15 +253,15 @@ ratatui TUI. Guided mode by default; "All settings on one screen" shows everythi
 | Filesystem | ext4 (or Btrfs: subvolumes + snapshots) |
 | Encryption | off (or LUKS2 with a passphrase) |
 | Swap | zram (or a swap file, a partition, none) |
-| Mirror | `repo-fastly.voidlinux.org` (+ other tier-1 mirrors, or a custom URL) |
+| Mirror | `geo.mirror.pkgbuild.com` (+ other Arch mirrors, a custom URL or a local directory) |
 | Desktop | GNOME (or KDE Plasma, Xfce, Sway, labwc, none) |
-| Steam | no (yes: Void's nonfree + multilib repositories, Steam, 32-bit Mesa) |
+| Steam | no (yes: Arch's `multilib` repository, Steam, 32-bit Mesa and Vulkan) |
 | Extra packages | none (e.g. `nvim git htop`) |
 | Hostname | `wired` |
 | Timezone | UTC |
 | Locale | `en_US.UTF-8` |
 | Root password | required |
-| User account | optional, joins `wheel` (sudo), `audio`, `video`, `input`... |
+| User account | optional, joins `wheel` (sudo); systemd-logind gives the session its devices |
 | Kernel parameters | `quiet loglevel=3` |
 
 The log is at `/tmp/wired-install.log` on the live system and gets copied to
@@ -242,14 +274,13 @@ The log is at `/tmp/wired-install.log` on the live system and gets copied to
 | **GNOME** (default) | Wayland | GDM | NetworkManager | 12 GiB |
 | KDE Plasma | Wayland | SDDM | NetworkManager | 12 GiB |
 | Xfce | X11 | LightDM | NetworkManager + applet | 8 GiB |
-| Sway | Wayland (tiling) | greetd + tuigreet | dhcpcd | 6 GiB |
-| labwc | Wayland (stacking) | greetd + tuigreet | dhcpcd | 6 GiB |
-| None | console | agetty | dhcpcd | 4 GiB |
+| Sway | Wayland (tiling) | greetd + tuigreet | systemd-networkd | 6 GiB |
+| labwc | Wayland (stacking) | greetd + tuigreet | systemd-networkd | 6 GiB |
+| None | console | getty | systemd-networkd | 4 GiB |
 
-All of them get dbus, elogind, polkit, Mesa (radeonsi/RADV, llvmpipe, virgl) and PipeWire with
-WirePlumber and Pulse/ALSA compat. PipeWire starts from XDG autostart,
-`/etc/sway/config.d/50-wired.conf` or `/etc/xdg/labwc/autostart`. The desktop is installed in a
-separate xbps run after the base system.
+All of them get polkit, Mesa (radeonsi/RADV, plus Intel's or nouveau's Vulkan driver when that
+GPU is there), Bluetooth and PipeWire with WirePlumber and Pulse/ALSA/JACK compat, started as
+systemd user services. The desktop is installed in a separate pacman run after the base system.
 
 ### Install modes
 
@@ -273,33 +304,35 @@ Windows Boot Manager...) and the old firmware entries stay.
 - **Encryption**: LUKS2 (argon2id) on root. The initramfs asks for the passphrase at boot, with
   your keymap. The ESP stays unencrypted. Lose the passphrase and the data is gone.
 - **Swap**:
-  - *zram* (default): compressed, half the RAM, nothing on disk. `wired-zram` service, configured
-    in `/etc/sv/wired-zram/conf`.
+  - *zram* (default): compressed, half the RAM, nothing on disk, through `zram-generator`.
+    Wired's settings are in `/usr/lib/systemd/zram-generator.conf.d/10-wired.conf`; override
+    them in `/etc/systemd/zram-generator.conf.d/`.
   - *swap file*: `/swapfile`, or `/swap/swapfile` in its own Btrfs subvolume. Encrypted along with
     root.
   - *partition*: only when erasing the disk and not encrypting.
-- **Steam** turns on Void's `nonfree` and `multilib` repos (`/etc/xbps.d/`) and installs `steam`
-  with the 32-bit libs and Mesa.
+- **Steam** turns on Arch's `multilib` repository in `/etc/pacman.conf` and installs `steam` with
+  the 32-bit Mesa and Vulkan drivers.
 
 <details>
 <summary><b>What the installer does, step by step (erase mode)</b></summary>
 
 1. GPT with a 1 MiB BIOS boot partition, a FAT32 ESP (`/boot`), optional swap partition and root
    (ext4 or Btrfs, optionally in LUKS2), plus a swap file if chosen.
-2. `xbps-install -S -r /mnt base-system dracut fastfetch <extras>` from the chosen mirror, with
-   `linux-firmware-network` and `-amd`/`-intel`/`-nvidia`/`-broadcom` depending on the hardware.
-   Void's kernel and the firmware meta-packages are blocked by `ignorepkg` in
-   `/usr/share/xbps.d/10-wired-ignore.conf`, written before the first xbps run and later owned by
-   `wired-base`.
-3. The desktop's packages, in a second `xbps-install` run.
+2. `pacman --root /mnt -Sy base dracut sudo wired-keyring terminus-font fastfetch wireless-regdb
+   <firmware> <extras>`, like pacstrap, from the chosen mirror. The packages are checked with the
+   live system's keyring and cached on the new disk. Firmware follows the hardware:
+   `linux-firmware-realtek` always, `-amdgpu`/`-intel`/`-nvidia`/`-broadcom`/`-atheros`/`-mediatek`
+   for the GPU and Wi-Fi found, and `amd-ucode` or `intel-ucode` for the CPU. Then
+   `pacman-key --init` and `--populate archlinux wired` in the new system.
+3. The desktop's packages, in a second pacman run (and Steam's in a third).
 4. Limine (UEFI fallback path `EFI/BOOT/BOOTX64.EFI` + BIOS stages).
-5. `/etc/fstab` (UUIDs), hostname, `/etc/localtime`, `KEYMAP` in `/etc/rc.conf`, locale in
-   `/etc/locale.conf` and `/etc/default/libc-locales`, runit services (`dhcpcd`, gettys, the
-   desktop's), `%wheel` in sudoers.
-6. Users (SHA-512), then `xbps-reconfigure -fa` in the chroot.
-7. `linux-wired` and `wired-base` from the ISO's local repo, `/etc/wired-boot.conf`, then
-   `wired-kernel` (host-only initramfs with `crypt`/`btrfs` as needed, `limine.conf`), then
-   wired-base's services (`wired-zram`, `wired-wifi`, greetd).
+5. `/etc/fstab` (UUIDs), hostname, `/etc/localtime`, keymap and font in `/etc/vconsole.conf`,
+   `/etc/locale.conf` and `locale-gen`, systemd-networkd and systemd-resolved (without
+   NetworkManager), systemd-timesyncd, `%wheel` in sudoers.
+6. Users with `useradd` (SHA-512 passwords).
+7. `linux-wired` and `wired-base` from the ISO's local repo, `/etc/pacman.conf` with Wired's
+   repository, `/etc/wired-boot.conf`, then `wired-kernel` (host-only initramfs with
+   `crypt`/`btrfs` as needed, `limine.conf`), then `wired-setup.service` and the login screen.
 8. `/etc/wired-release` with the chosen desktop.
 
 </details>
@@ -335,61 +368,44 @@ Disk controllers (AHCI, NVMe, virtio), filesystems, console and wired NICs are b
 that need firmware or create input devices are modules (`amdgpu`, `usbhid`/`hid-generic`,
 `psmouse`, touchpads).
 
-- **Installed**: dracut's initramfs runs udev to load what's needed and mount `root=`; runit's
-  udev loads the rest. `amdgpu` isn't in the initramfs (size); it loads from root with firmware
-  from `linux-firmware-amd`.
-- **Live ISO**: `rcS` starts `mdev` and loads modules by `modalias` with BusyBox `modprobe`, then
-  starts eudev for libinput. The full `amdgpu/` firmware (~30 MB, zstd) and whatever the Wi-Fi
-  drivers declare (`modinfo -F firmware`) are included.
+- **Installed**: dracut's initramfs runs systemd and udev to load what's needed and mount
+  `root=`, with the CPU's microcode in front; systemd-udevd loads the rest. `amdgpu` isn't in the
+  initramfs (size); it loads from root with firmware from `linux-firmware-amdgpu`.
+- **Live ISO**: BusyBox init. `rcS` starts `mdev`, loads modules by `modalias` with BusyBox
+  `modprobe`, then starts systemd-udevd (taken from Arch's `systemd` package, without systemd as
+  PID 1) for libinput. The full `amdgpu/` firmware (~30 MB, zstd) and whatever the Wi-Fi drivers
+  declare (`modinfo -F firmware`) are included.
 
 ### What `wired-base` owns
 
-Everything Wired adds on top of Void is in `wired-base`, so it updates with `w -Syu`:
+Everything Wired adds on top of Arch is in `wired-base`, so it updates with `w -Syu`:
 
-- `w`, `fetch` and the login `fetch` (`/etc/profile.d/wired.sh`)
+- `w` (`/usr/bin/wired-pkg`), `fetch` and the login greeting (`/etc/profile.d/wired.sh`)
 - `wired-kernel` and dracut's settings, `wired-snapshot`, `wifi`
-- `/usr/lib/wired-release` and `/etc/os-release` (`ID_LIKE=void`)
-- the `ignorepkg` list, the Wired repo and its key (`/usr/share/xbps.d/`, `/var/db/xbps/keys/`)
-- runit services `wired-zram`, `wired-wifi`, `wired-greetd`, `wired-sddm`
-- a [fastfetch](https://github.com/fastfetch-cli/fastfetch) config (`/etc/xdg/fastfetch/config.jsonc`);
-  older installs need `w -S fastfetch`
+- the pacman hooks: snapshot, the two kernel hooks, and one that keeps Wired's `/etc/os-release`
+  when `filesystem` is upgraded
+- `/usr/lib/wired-release` and `/etc/os-release` (`ID_LIKE=arch`)
+- `/etc/pacman.d/wired-mirrorlist`
+- systemd units `wired-setup.service` (console palette and login banner) and
+  `wired-wifi@.service`, its udev rule, and systemd-networkd's DHCP settings for cable and Wi-Fi
+- zram-generator's settings
+- a [fastfetch](https://github.com/fastfetch-cli/fastfetch) config (`/etc/xdg/fastfetch/config.jsonc`)
+- wallpapers, the GDM logo and the desktops' default backgrounds
 
-To override an xbps file, copy it to `/etc/xbps.d/` with the same name.
-`/etc/xdg/fastfetch/config.jsonc` and `/etc/sv/wired-zram/conf` can be edited in place; updates
-leave yours alone and drop theirs as `.new-<version>`. The installer is only on the ISO.
+The signing key is in its own package, `wired-keyring`. Files in `/etc` that you edit are kept on
+upgrade, and pacman writes the new version next to them as `.pacnew`: `w pacnew` walks you
+through them. The installer is only on the ISO.
 
-### elogind and greetd
+### Upgrading from 1.x
 
-elogind must only run as its runit service, but on Void it can also get started by D-Bus
-activation or by a PAM session opened before it's up, and then the service fails. wired-base
-replaces `/etc/dbus-1/system-services/org.freedesktop.login1.service` so D-Bus asks runit
-instead. greetd and Void's SDDM service don't wait for elogind, so Wired ships
-`/etc/sv/wired-greetd` (Sway, labwc) and `/etc/sv/wired-sddm` (Plasma), still named `greetd` and
-`sddm` for `sv`, which wait until elogind is on the bus.
-
-<details>
-<summary><b>Upgrading from older Wired versions</b></summary>
-
-- **Before 0.9.0 (Sway/labwc):** switched to `wired-greetd` on next boot
-  (`/etc/runit/core-services/90-wired.sh`).
-- **Before 1.0rc2 (KDE Plasma):** switched to `wired-sddm` on next boot, same mechanism.
-- **Before 0.8.2:** `wired-base` deletes the old generated copies in `/etc/xbps.d/`.
-- **Before 0.8:** run `w -Sy linux-wired` (uncomment the Wired repo in
-  `/etc/xbps.d/20-wired-repo.conf` first if needed). `wired-kernel` reads the old settings from
-  `limine.conf` and keeps the other entries:
-  - a 0.7 kernel becomes the *previous kernel*;
-  - a 0.6 kernel (all built in, with `wired-fw.cpio`) goes to `old/` on the ESP with a
-    *Wired Linux (pre-0.8 kernel)* entry in `/etc/wired-boot/extra.conf`. Delete both when done.
-- **0.6:** also `w -S dracut linux-firmware-amd` (or `-intel`/`-nvidia`), since those were on the
-  old `ignorepkg` list. `wired-kernel` won't touch the menu without dracut.
-
-</details>
+1.x runs on Void, with runit and xbps; `w -Syu` can't turn that into Arch, systemd and pacman.
+Back up `/home` and reinstall from a 2.0 ISO. See [SUPPORT.md](SUPPORT.md#major-versions).
 
 ## Hardware support
 
 > [!IMPORTANT]
-> Only an AMD desktop has been tested on real hardware. Laptops, Intel/NVIDIA GPUs and most
-> Wi-Fi cards have been tested in VMs or not at all. Reports welcome.
+> Only an AMD desktop has been tested on real hardware, and only on 1.x. Laptops, Intel/NVIDIA
+> GPUs and most Wi-Fi cards have been tested in VMs or not at all. Reports welcome.
 
 | Area | Driver included |
 |---|---|
@@ -402,57 +418,56 @@ instead. greetd and Void's SDDM service don't wait for elogind, so Wired ships
 | **Storage** | SATA (AHCI), NVMe, USB sticks (+UAS); ext4, btrfs, vfat, exFAT, NTFS (ntfs3), XFS, UDF, SquashFS, ISO9660; dm-crypt (LUKS), zram |
 | **Virtualization** | KVM (Intel/AMD), vhost, VFIO, bridges/veth, overlayfs, nftables NAT; NTSYNC for Wine/Proton |
 
-Live system: ~300 BusyBox applets plus wpa_supplicant, iw, cryptsetup, btrfs-progs, eudev,
-libinput and util-linux's disk tools from Void.
+Live system: ~300 BusyBox applets plus pacman, gnupg, wpa_supplicant, iw, cryptsetup,
+btrfs-progs, systemd-udevd, libinput and util-linux's disk tools, all from Arch's packages.
 
-Installed system: Void's base, your desktop, and whatever else you install with `w`.
+Installed system: Arch's `base`, your desktop, and whatever else you install with `w`.
 
 Not supported yet: Intel SOF audio, NVIDIA's proprietary driver (no kernel headers package for
 DKMS), hibernation.
 
 ## Building from source
 
-### Dependencies (Debian/Ubuntu host)
+### Dependencies (Arch Linux host)
 
 ```sh
-sudo apt install build-essential flex bison bc libelf-dev libssl-dev git \
-                 xorriso grub-pc-bin grub-efi-amd64-bin grub-common mtools \
-                 busybox-static cpio fakeroot kbd console-data tzdata \
-                 cmake pkg-config zlib1g-dev libbz2-dev liblzma-dev libzstd-dev ca-certificates zstd
+sudo pacman -S --needed base-devel git bc xorriso grub mtools busybox cpio rust kbd cmake \
+                        zstd kmod libarchive gnupg libelf openssl tzdata
 ```
 
-Plus Rust (<https://rustup.rs>).
+The build signs the packages, so Wired's private key (or your own, with its fingerprint in
+`packages/wired-keyring/wired-trusted`) has to be in your GPG keyring.
 
 ### Build
 
 ```sh
-./build.sh            # -> out/wired-linux-<version>.iso
+./build.sh            # -> out/wired-linux-<version>.iso, packages in out/arch/
 ./build.sh run        # build + boot in QEMU (KVM=1 ./build.sh run for speed)
-KERNEL=7.4 ./build.sh # a series (its newest stable release, 7.3 by default) or exact: KERNEL=7.3.5
 LINUX_FIRMWARE=20261110 ./build.sh   # pin a linux-firmware tag (default: latest)
+MIRROR=https://... ./build.sh        # the Arch mirror for the live system's packages
 ```
 
-The first build compiles the kernel (20–40 min), Limine, e2fsprogs and a static xbps, does a
-sparse clone of linux-firmware, and pulls a few Void packages for the live system. Everything is
-cached after that.
+The first build compiles the kernel with makepkg (20–40 min), Limine and e2fsprogs, does a
+sparse clone of linux-firmware, and downloads the live system's Arch packages with `pacman -Sw`.
+Everything is cached after that.
 
 ### Customizing
 
-- Kernel drivers: add `CONFIG_...=m` (or `=y`) to `kernel/wired.config`, or run
-  `make -C kernel-src/linux-7.3 menuconfig`.
-- `overlay/` is copied over the root filesystem as-is.
+- Kernel drivers: add `CONFIG_...=m` (or `=y`) to `kernel/wired.config`. The version is `pkgver`
+  in `packages/linux-wired/PKGBUILD`.
+- `overlay/` is copied over the live root filesystem as-is.
 - Name and version: `overlay/etc/os-release`.
 
 ### Try it in QEMU
 
 ```sh
 truncate -s 8G disk.img
-# UEFI (needs the ovmf package); drop -bios ... for BIOS
-qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd \
+# UEFI (needs edk2-ovmf); drop -bios ... for BIOS
+qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/edk2/x64/OVMF.4m.fd \
     -cdrom out/wired-linux-<version>.iso -drive file=disk.img,format=raw
 # the graphical installer opens; from the live shell: wired-install-gui or wired-install
 # then boot the installed system without the ISO:
-qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd -drive file=disk.img,format=raw
+qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/edk2/x64/OVMF.4m.fd -drive file=disk.img,format=raw
 ```
 
 | Flag | Effect |
@@ -469,8 +484,8 @@ Use 20 GB for GNOME or KDE. `./vm.sh new` and `./vm.sh` do all this for you.
 1. Boots the newest ISO in `out/` with an `install.conf` passed via `fw_cfg`. `rcS` picks it up,
    checks the live tools (`WIRED-LIVE`), installs to a blank virtio disk and powers off.
 2. Boots the installed disk (typing the LUKS passphrase over serial if needed). With
-   `selftest = true` a one-shot service checks services, root, swap, snapshots, Steam etc., prints
-   `WIRED-SELFTEST: PASS` or `FAIL` on serial, and powers off.
+   `selftest = true` a one-shot systemd unit checks units, root, swap, snapshots, Steam etc.,
+   prints `WIRED-SELFTEST: PASS` or `FAIL` on serial, and powers off.
 
 ```sh
 test/run.sh                         # UEFI, no desktop: the quick one
@@ -480,42 +495,41 @@ test/run.sh disks                   # the disk options without a desktop
 test/run.sh all                     # every desktop, both firmwares, the disk options, Steam
 ```
 
-Needs KVM, QEMU and OVMF. Logs go to `test/logs/<case>/`. `SHOW=1` opens the VM window. CI runs
-the quick cases on every push and everything on Sundays.
+Needs KVM, QEMU and OVMF. Packages go through a local cache of an Arch mirror
+(`test/pacman-cache.py`, in `cache/pacman/`); `MIRROR=` skips it. Logs go to
+`test/logs/<case>/`. `SHOW=1` opens the VM window. The tests run by hand for now; the CI
+workflow isn't ported to 2.0.
 
 ## Maintainers
 
 <details>
-<summary><b>Wired repository and signing key</b></summary>
+<summary><b>Wired repository and signing keys</b></summary>
 
 | File | What it is |
 |---|---|
-| `repo/wired.conf` | repo URL (the folder with `x86_64-repodata`) and signer |
-| `repo/wired-repo.pub.pem` | public signing key |
+| `packages/wired-keyring/` | the packages' and repository's GPG key (ed25519, `Wired Linux <repo@lainiwakura.cc>`), as a pacman keyring |
+| `packages/wired-base/mirrorlist` | where `[wired]` is served (`/etc/pacman.d/wired-mirrorlist`) |
+| `repo/publish.sh` | signs, indexes and uploads the packages |
+| `repo/wired-repo.pub.pem` | the RSA key that signs the ISOs' `SHA256SUMS` |
 
-Get the public key from the private one:
-
-```sh
-openssl rsa -in /path/to/your-private-key.pem -pubout -out repo/wired-repo.pub.pem
-```
-
-`build.sh` installs it into the ISO's `/var/db/xbps/keys/` under its fingerprint, so xbps doesn't
-prompt. `wired-base` ships the key and `/usr/share/xbps.d/20-wired-repo.conf`. The Wired repo
-comes after Void's, so it can't shadow Void packages; if it's unreachable xbps just warns. Without
-the `.pem` the repo is disabled in the ISO. Other `.pem` files are gitignored.
+The private keys stay out of git, in `~/wired/keys/`. `build.sh` signs the packages with the GPG
+key and puts Arch's and Wired's keys in the ISO's pacman keyring. Installed systems get the key
+from `wired-keyring`. `[wired]` comes after `core` and `extra` in `/etc/pacman.conf`, so it can't
+shadow Arch's packages.
 
 </details>
 
 <details>
 <summary><b>Publishing packages</b></summary>
 
-`build.sh` puts `linux-wired-<version>_<rev>` and `wired-base-<version>_<rev>` in
-`out/repo/x86_64/` (and in the ISO). `./build.sh publish` copies them to `~/wired/repo/x86_64/`
-and runs `~/wired/publish-repo.sh` (index, sign, upload to R2). Override with `REPO_DIR` and
-`PUBLISH_SCRIPT`. The static `xbps-rindex` from the build is used, so the host doesn't need xbps.
+`build.sh` puts `linux-wired-<version>-<rev>`, `wired-base-<version>-<rev>` and `wired-keyring`
+in `out/arch/` (and in the ISO). `./build.sh publish` runs `repo/publish.sh`: it signs what isn't
+signed yet, runs `repo-add` with a signed database in `out/arch/x86_64/`, and uploads it with
+rclone to `r2:wired-repo/arch/x86_64/` (`https://repo.lainiwakura.cc/arch/x86_64/`).
+`RCLONE_REMOTE`, `RCLONE_PATH` and `DRY_RUN=1` change that.
 
-- Config-only kernel change: bump the revision in `kernel/revisions` (e.g. `7.3.7=2`).
-- `wired-base` fix without a new version: bump `packages/wired-base/revisions` (e.g. `0.9.1=2`).
+- Config-only kernel change: bump the revision in `kernel/revisions` (e.g. `7.3=2`).
+- `wired-base` fix without a new version: bump `packages/wired-base/revisions` (e.g. `2.0rc1=2`).
 
 </details>
 
@@ -542,19 +556,21 @@ ISO older than HEAD, an existing tag, or a missing `## <version>` in `CHANGELOG.
 
 | Path | Description |
 |---|---|
-| `build.sh` | kernel, tools, rootfs, live initramfs, ISO |
+| `build.sh` | packages (makepkg), tools, live rootfs, live initramfs, ISO |
 | `kernel/wired.config` | options on top of `x86_64_defconfig` |
 | `kernel/revisions` | `linux-wired` revision per kernel version |
 | `installer/` | `wired-install` (Rust) |
 | `installer/src/auto.rs` | unattended install |
 | `installer/src/gui/`, `installer/ui/` | `wired-install-gui` (`--features gui`) |
+| `installer/pacman.conf` | the installed system's `/etc/pacman.conf` |
 | `installer/vendor/i-slint-backend-linuxkms/` | Slint's KMS backend, patched to render in RAM and copy each frame (2–3x faster than drawing into uncached framebuffer memory) |
 | `w/` | `w` (Rust) |
-| `packages/linux-wired/` | kernel package hooks |
-| `packages/wired-base/` | `wired-kernel`, `wired-snapshot`, runit services, dracut/xbps/D-Bus config, login fetch |
+| `packages/linux-wired/` | the kernel's PKGBUILD |
+| `packages/wired-base/` | PKGBUILD, `wired-kernel`, `wired-snapshot`, pacman hooks, systemd units, dracut config, login fetch |
 | `packages/wired-base/revisions` | `wired-base` revision per Wired version |
-| `repo/` | repo URL + public key |
-| `overlay/` | copied over the root filesystem |
+| `packages/wired-keyring/` | the repository's signing key, for pacman |
+| `repo/` | `publish.sh` and the ISO signing key |
+| `overlay/` | copied over the live root filesystem |
 | `overlay/etc/init.d/rcS` | live boot script |
 | `overlay/etc/inittab` | live autologin on tty1, tty2, ttyS0 |
 | `overlay/etc/os-release` | name and version |
@@ -563,17 +579,18 @@ ISO older than HEAD, an existing tag, or a missing `## <version>` in `CHANGELOG.
 | `overlay/usr/bin/wifi` | Wi-Fi without NetworkManager |
 | `overlay/usr/bin/wired-strap`, `wired-fstab`, `wired-chroot`, `wired-boot` | manual install tools |
 | `docs/manual-install.md` | manual install guide |
+| `docs/arch-migration.md` | the plan for moving 2.0 to Arch |
 | `site/` | website ([site/README.md](site/README.md)) |
-| `test/run.sh` | QEMU install + first boot test |
+| `test/run.sh`, `test/pacman-cache.py` | QEMU install + first boot test, and its package cache |
 | `vm.sh` | test VM helper |
-| `.github/workflows/test.yml` | CI: ISO build + tests |
+| `.github/workflows/test.yml` | CI: ISO build + tests (not ported to 2.0, runs by hand) |
 | `.github/workflows/site.yml` | CI: website → Cloudflare Pages |
 | `CHANGELOG.md` | release notes |
 
 ## License
 
 MIT for Wired's own code ([LICENSE](LICENSE)). Everything else keeps its license: Linux is
-GPL-2.0, Void packages keep theirs, and `installer/vendor/` is under Slint's license. See
+GPL-2.0, Arch's packages keep theirs, and `installer/vendor/` is under Slint's license. See
 [CREDITS.md](CREDITS.md).
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
