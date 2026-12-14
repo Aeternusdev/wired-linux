@@ -1,7 +1,7 @@
 //! The install itself. Runs on a worker thread and sends progress to the UI over a channel.
 //!
-//! Static xbps bootstraps Void's `base-system` into /mnt, then we add linux-wired, Limine
-//! and wired-base.
+//! The live system's pacman installs Arch's `base` into /mnt (the way pacstrap does), then
+//! linux-wired, Limine and wired-base.
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -25,18 +25,30 @@ const MIB: u64 = 1024 * 1024;
 /// The install log while installing (live system); copied to /var/log/wired-install.log.
 pub const LOG_FILE: &str = "/tmp/wired-install.log";
 const SELFTEST_RUN: &str = include_str!("selftest.sh");
-const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-/// ignorepkg for Void's kernel and firmware meta-packages. wired-base owns the same file
-/// later; it has to exist before the first xbps run.
-const IGNORE_CONF: &str = include_str!("../../packages/wired-base/10-wired-ignore.conf");
+/// The new system's /etc/pacman.conf (Steam adds [multilib] before [wired]).
+const PACMAN_CONF: &str = include_str!("../pacman.conf");
+/// The live system's pacman keyring: Arch's keys and Wired's (build.sh makes it).
+const LIVE_GPGDIR: &str = "/etc/pacman.d/gnupg";
+/// pacman's settings while installing: the chosen mirror, then the ISO's own [wired] repo.
+const INSTALL_CONF: &str = "/tmp/wired-install-pacman.conf";
 
+/// Arch mirrors: the base URL, without `/$repo/os/$arch`.
 pub const MIRRORS: &[(&str, &str)] = &[
-    ("https://repo-fastly.voidlinux.org/current", "Tier 1 · Fastly CDN"),
-    ("https://repo-default.voidlinux.org/current", "Tier 1 · default (auto)"),
-    ("https://repo-de.voidlinux.org/current", "Tier 1 · Germany"),
-    ("https://repo-fi.voidlinux.org/current", "Tier 1 · Finland"),
+    ("https://geo.mirror.pkgbuild.com", "Arch · nearest by GeoDNS (default)"),
+    ("https://fastly.mirror.pkgbuild.com", "Arch · Fastly CDN"),
+    ("https://mirror.rackspace.com/archlinux", "Rackspace · worldwide"),
+    ("https://mirror.ufscar.br/archlinux", "Brazil · UFSCar"),
+    ("https://mirror.osbeck.com/archlinux", "Sweden · osbeck"),
 ];
+
+/// A mirror's `Server =` value: the base URL plus `/$repo/os/$arch`, unless it has `$repo`
+/// already (a line copied from a mirrorlist). A local directory becomes a file:// URL.
+pub fn mirror_server(mirror: &str) -> String {
+    let m = mirror.trim().trim_end_matches('/');
+    let m = if m.starts_with('/') { format!("file://{m}") } else { m.to_string() };
+    if m.contains("$repo") { m } else { format!("{m}/$repo/os/$arch") }
+}
 
 pub const LOCALES: &[&str] = &[
     "en_US.UTF-8",
@@ -125,22 +137,24 @@ pub enum Desktop {
     None,
 }
 
-/// What every graphical choice gets: session/seat management, Mesa (radeonsi,
-/// llvmpipe, virgl + RADV), PipeWire audio, fonts, XDG basics.
+/// What every graphical choice gets: polkit, Mesa (radeonsi, llvmpipe, virgl + RADV),
+/// PipeWire audio (also as JACK, so nothing pulls in jack2), fonts, XDG basics, Bluetooth.
+/// systemd brings dbus and logind.
 const DESKTOP_COMMON: &[&str] = &[
-    "dbus",
-    "elogind",
     "polkit",
-    "mesa-dri",
-    "mesa-vulkan-radeon",
-    "vulkan-loader",
+    "mesa",
+    "vulkan-radeon",
+    "vulkan-icd-loader",
     "pipewire",
     "wireplumber",
-    "alsa-pipewire",
+    "pipewire-alsa",
+    "pipewire-pulse",
+    "pipewire-jack",
     "xdg-user-dirs",
     "xdg-utils",
-    "dejavu-fonts-ttf",
+    "ttf-dejavu",
     "bluez",
+    "bluez-utils",
 ];
 
 impl Desktop {
@@ -172,23 +186,46 @@ impl Desktop {
         self != Desktop::None
     }
 
-    /// Full desktops manage the network with NetworkManager; the rest keep dhcpcd.
+    /// Full desktops manage the network with NetworkManager; the rest use systemd-networkd
+    /// (and wpa_supplicant through `wifi`).
     pub fn network_manager(self) -> bool {
         matches!(self, Desktop::Gnome | Desktop::Plasma | Desktop::Xfce)
     }
 
-    /// Void packages for this desktop (on top of DESKTOP_COMMON).
+    /// Arch packages for this desktop (on top of DESKTOP_COMMON).
     pub fn packages(self) -> Vec<&'static str> {
         let own: &[&str] = match self {
-            Desktop::Gnome => &["gnome-core", "gdm", "gnome-console", "gnome-text-editor", "NetworkManager"],
-            Desktop::Plasma => &["kde-plasma", "kde-baseapps", "sddm", "NetworkManager"],
+            Desktop::Gnome => &[
+                "gnome-shell",
+                "gdm",
+                "gnome-control-center",
+                "gnome-keyring",
+                "xdg-desktop-portal-gnome",
+                "nautilus",
+                "gnome-console",
+                "gnome-text-editor",
+                "networkmanager",
+            ],
+            Desktop::Plasma => &[
+                "plasma-desktop",
+                "sddm",
+                "konsole",
+                "dolphin",
+                "plasma-nm",
+                "plasma-pa",
+                "kscreen",
+                "powerdevil",
+                "bluedevil",
+                "networkmanager",
+            ],
+            // xfce4 is a group: pacman installs all of it
             Desktop::Xfce => &[
                 "xfce4",
-                "xorg-minimal",
-                "xorg-fonts",
+                "xfce4-notifyd",
+                "xorg-server",
                 "lightdm",
                 "lightdm-gtk-greeter",
-                "NetworkManager",
+                "networkmanager",
                 "network-manager-applet",
                 "xfce4-pulseaudio-plugin",
                 "xfce4-whiskermenu-plugin",
@@ -205,7 +242,7 @@ impl Desktop {
                 "slurp",
                 "xdg-desktop-portal-wlr",
                 "greetd",
-                "tuigreet",
+                "greetd-tuigreet",
             ],
             Desktop::Labwc => &[
                 "labwc",
@@ -217,14 +254,14 @@ impl Desktop {
                 "xdg-desktop-portal-wlr",
                 "xdg-desktop-portal-gtk",
                 "greetd",
-                "tuigreet",
+                "greetd-tuigreet",
             ],
             Desktop::None => return Vec::new(),
         };
         DESKTOP_COMMON.iter().chain(own).copied().collect()
     }
 
-    /// runit service of the login screen.
+    /// systemd unit of the login screen.
     pub fn display_manager(self) -> Option<&'static str> {
         match self {
             Desktop::Gnome => Some("gdm"),
@@ -273,7 +310,7 @@ impl Fs {
 /// Where swap lives.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Swap {
-    /// compressed swap in RAM (wired-zram service): nothing on disk
+    /// compressed swap in RAM (zram-generator, set up by wired-base): nothing on disk
     Zram,
     /// /swapfile (ext4) or /swap/swapfile (Btrfs, its own subvolume)
     File,
@@ -332,7 +369,7 @@ pub struct Config {
     pub swap_mib: u64,
     /// LUKS2 passphrase: the root partition is encrypted
     pub encrypt: Option<String>,
-    /// Steam + 32-bit graphics libraries (Void's multilib and nonfree repositories)
+    /// Steam + 32-bit graphics libraries (Arch's [multilib] repository)
     pub steam: bool,
     pub mirror: String,
     pub desktop: Desktop,
@@ -344,7 +381,7 @@ pub struct Config {
     pub user: Option<User>,
     pub kernel_params: String,
     /// Automated tests: the installed system reports its first boot on the serial port and
-    /// powers off (a one-shot runit service, see selftest())
+    /// powers off (a one-shot systemd unit, see selftest())
     pub selftest: bool,
 }
 
@@ -494,8 +531,8 @@ pub fn regional_defaults(keymap: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// Console keymap name as Void's kbd knows it (/etc/rc.conf KEYMAP=).
-fn void_keymap(name: &str) -> &str {
+/// The live system's keymap name as kbd knows it (/etc/vconsole.conf KEYMAP=).
+fn kbd_keymap(name: &str) -> &str {
     match name {
         "us-intl" => "us-acentos",
         "br-latin1" => "br-latin1-us",
@@ -511,8 +548,8 @@ pub const STEPS: &[&str] = &[
     "Partitioning",
     "Formatting",
     "Mounting",
-    "Installing base system (xbps)",
-    "Installing desktop (xbps)",
+    "Installing base system (pacman)",
+    "Installing desktop (pacman)",
     "Installing bootloader (Limine)",
     "Configuring system",
     "Creating users",
@@ -599,7 +636,7 @@ impl Installer<'_> {
     }
 
     /// Runs a command, streaming its output into the log line by line
-    /// (xbps download progress uses \r, so that splits lines too).
+    /// (progress output that redraws with \r splits lines too).
     fn run_cmd(&self, cmd: &str, args: &[&str], input: Option<&str>, env: &[(&str, &str)]) -> R<String> {
         self.run_full(cmd, args, input, env, input.is_some())
     }
@@ -636,13 +673,18 @@ impl Installer<'_> {
         let err_thread = thread::spawn(move || stream_lines(stderr, &tx, true, false));
         // output of commands fed a secret (mkpasswd) stays out of the log
         let stdout_text = stream_lines(child.stdout.take().unwrap(), self.tx, !secret, track);
-        let _ = err_thread.join();
+        let err_text = err_thread.join().unwrap_or_default();
         let status = child.wait().map_err(|e| format!("{cmd}: {e}"))?;
         if status.success() {
-            Ok(stdout_text)
-        } else {
-            Err(format!("{cmd} {} failed ({status})", args.join(" ")))
+            return Ok(stdout_text);
         }
+        // a long package list says nothing; the command's own last error says what went wrong
+        let line = format!("{cmd} {}", args.join(" "));
+        let shown = if line.len() > 100 { cmd } else { line.as_str() };
+        Err(match last_error(&err_text) {
+            Some(why) => format!("{shown} failed ({status}): {why}"),
+            None => format!("{shown} failed ({status})"),
+        })
     }
 
     fn sh(&self, cmd: &str, args: &[&str]) -> R {
@@ -662,16 +704,6 @@ impl Installer<'_> {
             fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
         fs::write(&full, content).map_err(|e| format!("write {full}: {e}"))
-    }
-
-    fn append(&self, path: &str, content: &str) -> R {
-        let full = format!("{TARGET}{path}");
-        self.log(format!("  append {path}"));
-        if let Some(parent) = Path::new(&full).parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut f = OpenOptions::new().create(true).append(true).open(&full).map_err(|e| format!("{path}: {e}"))?;
-        f.write_all(content.as_bytes()).map_err(|e| e.to_string())
     }
 
     fn copy(&self, from: &str, to: &str, mode: u32) -> R {
@@ -750,6 +782,8 @@ impl Installer<'_> {
         }
 
         self.step(4);
+        // what pacstrap mounts: package scripts and hooks run chrooted into /mnt
+        self.mount_pseudo()?;
         self.bootstrap()?;
 
         self.step(5);
@@ -778,15 +812,8 @@ impl Installer<'_> {
         self.users()?;
 
         self.step(9);
-        self.mount_pseudo()?;
-        if self.exists("/usr/bin/xbps-reconfigure") {
-            // runs every package's configure script inside the new system (locales, ca-certs, shells...)
-            self.chroot(&["xbps-reconfigure", "-fa"])?;
-        } else {
-            self.log("  xbps-reconfigure not found in the new system, skipping");
-        }
         self.install_kernel(&parts, &root_uuid, luks_uuid.as_deref())?;
-        // services that come with wired-base, now that it's in
+        // what comes with wired-base, now that it's in
         self.wired_services()?;
 
         self.step(10);
@@ -1239,50 +1266,22 @@ impl Installer<'_> {
         out
     }
 
-    /// Install Void's base-system (+ extra packages) into /mnt with the live system's static xbps.
+    /// Arch's base and what this machine needs, into /mnt with the live system's pacman (like
+    /// pacstrap), then the new system's own keyring.
     fn bootstrap(&self) -> R {
         let cfg = self.cfg;
-        let mirror = cfg.mirror.trim_end_matches('/');
-        self.write("/etc/xbps.d/00-repository-main.conf", &format!("repository={mirror}\n"))?;
-        self.write("/usr/share/xbps.d/10-wired-ignore.conf", IGNORE_CONF)?;
-        // Wired repo (only if the ISO has its key). After Void's so it can't shadow anything.
-        let wired_repo = fs::read_to_string("/etc/wired-repo.conf")
-            .ok()
-            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("URL=").map(|u| u.trim().trim_matches('"').to_string())))
-            .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
-        match &wired_repo {
-            Some(url) => {
-                self.log(format!("  Wired repository: {url}"));
-                self.write(
-                    "/usr/share/xbps.d/20-wired-repo.conf",
-                    &format!("# The Wired Linux repository (signed; key in /var/db/xbps/keys)\nrepository={url}\n"),
-                )?;
-            }
-            None => self.log("  this ISO was built without the Wired repository"),
+        for dir in ["/var/lib/pacman", "/var/cache/pacman/pkg", "/var/log", "/etc/pacman.d"] {
+            fs::create_dir_all(format!("{TARGET}{dir}")).map_err(|e| format!("mkdir {dir}: {e}"))?;
         }
+        self.log(format!("  mirror: {}", mirror_server(&cfg.mirror)));
+        fs::write(INSTALL_CONF, install_conf(&cfg.mirror, cfg.steam)).map_err(|e| format!("{INSTALL_CONF}: {e}"))?;
 
-        // Trusted signing keys: Void's official ones ship with the live ISO. xbps never
-        // auto-accepts an unknown key (not even with -y), so an official mirror serving
-        // anything else fails here instead of being trusted.
-        let keys = format!("{TARGET}/var/db/xbps/keys");
-        fs::create_dir_all(&keys).map_err(|e| e.to_string())?;
-        for k in fs::read_dir("/var/db/xbps/keys").map_err(|e| format!("/var/db/xbps/keys: {e}"))?.flatten() {
-            let name = k.file_name().to_string_lossy().to_string();
-            self.copy(&k.path().to_string_lossy(), &format!("{keys}/{name}"), 0o644)?;
-        }
-        if !MIRRORS.iter().any(|(u, _)| *u == mirror) {
-            self.log("  custom mirror: its signing key will be accepted on first use");
-        }
-
-        let mut pkgs = vec!["base-system".to_string()];
-        // r8169 & co. load NIC firmware at link-up, so it can live on the root fs
-        pkgs.push("linux-firmware-network".into());
-        // crisper console font (same 8x16 cell size as the default)
-        pkgs.push("terminus-font".into());
-        pkgs.push("fastfetch".into());
-        // initramfs generator (Wired's kernel loads its GPU/input drivers as modules)
-        pkgs.push("dracut".into());
-        // firmware for this machine's GPU / Wi-Fi (plus AMD CPU microcode)
+        let mut pkgs: Vec<String> = ["base", "dracut", "sudo", "wired-keyring"].map(String::from).to_vec();
+        // crisper console font (same 8x16 cell size as the default), and the login greeting
+        pkgs.extend(["terminus-font".into(), "fastfetch".into()]);
+        // Wi-Fi's regulatory database: cfg80211 loads it, with or without NetworkManager
+        pkgs.push("wireless-regdb".into());
+        // firmware for this machine's GPU, Wi-Fi and network chips, plus CPU microcode
         for p in hw::firmware_packages() {
             self.log(format!("  firmware: {p}"));
             pkgs.push(p.into());
@@ -1294,79 +1293,87 @@ impl Installer<'_> {
         if cfg.fs == Fs::Btrfs {
             pkgs.push("btrfs-progs".into());
         }
-        // Wi-Fi without NetworkManager: the wired-wifi service + the `wifi` command (wired-base)
+        // Wi-Fi without NetworkManager: the `wifi` command and wired-wifi@ (both in wired-base)
         if !cfg.desktop.network_manager() {
             pkgs.push("wpa_supplicant".into());
         }
         pkgs.extend(cfg.extra_packages());
-        self.xbps_install(&pkgs)
+        self.pacman("-Sy", &pkgs)?;
+
+        // pacman-key is a bash script, so it runs in the new system, not in the live one
+        self.log("  the new system's pacman keyring: Arch's keys and Wired's");
+        self.chroot(&["pacman-key", "--init"])?;
+        self.chroot(&["pacman-key", "--populate", "archlinux", "wired"])?;
+        // the key generation started a gpg-agent inside /mnt: it would keep /mnt from unmounting
+        self.stop_gpg_agent();
+        self.write("/etc/pacman.d/mirrorlist", &target_mirrorlist(&cfg.mirror))
     }
 
-    /// xbps-install into /mnt, using the repository config written to /mnt/etc/xbps.d.
-    fn xbps_install(&self, pkgs: &[String]) -> R {
-        self.xbps_install_from(pkgs, None)
-    }
-
-    /// `repo`: an extra repository (a local directory) searched before the configured ones.
-    fn xbps_install_from(&self, pkgs: &[String], repo: Option<&str>) -> R {
-        let mirror = self.cfg.mirror.trim_end_matches('/');
-        // an unofficial mirror's key has to be accepted interactively (official keys ship with the ISO)
-        let answer = if MIRRORS.iter().any(|(u, _)| *u == mirror) { None } else { Some("y\n") };
-        let mut args: Vec<&str> = vec!["-S", "-y", "-r", TARGET];
-        if let Some(r) = repo {
-            args.extend(["-R", r]);
+    /// Best effort: gpg's daemons for the new system's keyring, if any are running.
+    fn stop_gpg_agent(&self) {
+        if self.exists("/usr/bin/gpgconf") && self.exists("/proc/self") {
+            let _ = Command::new("chroot")
+                .args([TARGET, "gpgconf", "--homedir", "/etc/pacman.d/gnupg", "--kill", "all"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
         }
-        args.extend(pkgs.iter().map(String::as_str));
-        self.run_inner(
-            "xbps-install",
-            &args,
-            answer,
-            &[("XBPS_ARCH", "x86_64"), ("SSL_CA_CERT_FILE", CA_BUNDLE)],
-            false,
-            true,
-        )
-        .map(|_| ())
     }
 
-    /// The graphical environment: one more xbps run, so a failure here is easy to tell apart.
+    /// pacman on the new system: the install's settings and the live keyring, the packages
+    /// cached in /mnt (not in the live system's RAM). `op`: -Sy for the first run, then -S.
+    fn pacman(&self, op: &str, pkgs: &[String]) -> R {
+        let cache = format!("{TARGET}/var/cache/pacman/pkg");
+        let mut args = vec![
+            "--root", TARGET, "--config", INSTALL_CONF, "--gpgdir", LIVE_GPGDIR, "--cachedir", &cache,
+            "--noconfirm", "--noprogressbar", "--needed", op,
+        ];
+        args.extend(pkgs.iter().map(String::as_str));
+        // untranslated, for the progress parser
+        self.run_inner("pacman", &args, None, &[("LC_ALL", "C")], false, true).map(|_| ()).map_err(|e| {
+            if e.contains("PGP signature") || e.contains("unknown trust") || e.contains("invalid or corrupted package") {
+                format!("{e}. This ISO's keyring may be older than a package's signing key: try a newer Wired ISO")
+            } else {
+                e
+            }
+        })
+    }
+
+    /// The graphical environment: one more pacman run, so a failure here is easy to tell apart.
     fn install_desktop(&self) -> R {
         let d = self.cfg.desktop;
         if !d.graphical() {
             self.log("  no desktop chosen: console-only system");
             return Ok(());
         }
-        self.log(format!("  {} ({} packages + dependencies, this is the big download)", d.label(), d.packages().len()));
-        let pkgs: Vec<String> = d.packages().into_iter().map(String::from).collect();
-        self.xbps_install(&pkgs)
-    }
-
-    /// Steam: Void's nonfree and multilib (32-bit) repositories from the chosen mirror, steam and
-    /// the 32-bit libraries it needs. 32-bit Vulkan drivers are a separate run that only warns.
-    fn install_steam(&self) -> R {
-        let mirror = self.cfg.mirror.trim_end_matches('/');
-        self.log("  Steam: enabling Void's nonfree and multilib repositories");
-        for (name, path) in [("nonfree", "nonfree"), ("multilib", "multilib"), ("multilib-nonfree", "multilib/nonfree")] {
-            self.write(
-                &format!("/etc/xbps.d/10-repository-{name}.conf"),
-                &format!("# written by wired-install (Steam)\nrepository={mirror}/{path}\n"),
-            )?;
-        }
-        let pkgs: Vec<String> = ["steam", "libgcc-32bit", "libstdc++-32bit", "libdrm-32bit", "libglvnd-32bit", "mesa-dri-32bit"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        self.xbps_install(&pkgs)?;
-        let mut vk = vec!["mesa-vulkan-radeon-32bit".to_string()];
+        let mut pkgs: Vec<String> = d.packages().into_iter().map(String::from).collect();
+        // Vulkan for the other GPUs (RADV is always in)
         if hw::intel_gpu() {
-            vk.push("mesa-vulkan-intel-32bit".into());
+            pkgs.push("vulkan-intel".into());
         }
-        if let Err(e) = self.xbps_install(&vk) {
-            self.log(format!("  !! 32-bit Vulkan drivers not installed ({e}); later: w -S {}", vk.join(" ")));
+        if hw::nvidia_gpu() {
+            pkgs.push("vulkan-nouveau".into());
         }
-        Ok(())
+        self.log(format!("  {} ({} packages + dependencies, this is the big download)", d.label(), pkgs.len()));
+        self.pacman("-S", &pkgs)
     }
 
-    /// linux-wired + wired-base from the ISO's repo, boot settings, then a first wired-kernel run.
+    /// Steam from [multilib], with the 32-bit graphics drivers in the same run: steam needs a
+    /// lib32-vulkan-driver, and this way it's the one for this GPU.
+    fn install_steam(&self) -> R {
+        self.log("  Steam: from Arch's [multilib] repository, with 32-bit graphics drivers");
+        let mut pkgs: Vec<String> = ["steam", "lib32-mesa", "lib32-vulkan-radeon"].map(String::from).to_vec();
+        if hw::intel_gpu() {
+            pkgs.push("lib32-vulkan-intel".into());
+        }
+        if hw::nvidia_gpu() {
+            pkgs.push("lib32-vulkan-nouveau".into());
+        }
+        self.pacman("-S", &pkgs)
+    }
+
+    /// linux-wired + wired-base from the ISO's [wired] repo, the new system's pacman.conf, boot
+    /// settings, then a first wired-kernel run.
     fn install_kernel(&self, parts: &Parts, root_uuid: &str, luks_uuid: Option<&str>) -> R {
         let cfg = self.cfg;
         // what the root filesystem needs: dracut modules, and the kernel command line (root= stays
@@ -1375,9 +1382,8 @@ impl Installer<'_> {
         let mut root_opts = Vec::new();
         if let Some(u) = luks_uuid {
             modules.push("crypt");
+            // the passphrase prompt in the initramfs uses /etc/vconsole.conf's keymap (configure())
             root_opts.push(format!("rd.luks.uuid={u}"));
-            // the passphrase prompt in the initramfs uses this keymap
-            self.write("/etc/vconsole.conf", &format!("KEYMAP={}\n", void_keymap(&cfg.keymap)))?;
         }
         if cfg.fs == Fs::Btrfs {
             modules.push("btrfs");
@@ -1394,8 +1400,9 @@ impl Installer<'_> {
         }
         let root = if luks_uuid.is_some() { format!("ROOT=UUID={root_uuid}\n") } else { String::new() };
         // installed first: the package hook finds no settings yet and leaves the boot menu alone
-        let pkgs = vec!["linux-wired".to_string(), "wired-base".to_string()];
-        self.xbps_install_from(&pkgs, Some(WIRED_REPO))?;
+        self.pacman("-S", &["linux-wired".to_string(), "wired-base".to_string()])?;
+        // Arch's pacman.conf, replaced now that wired-base's wired-mirrorlist (its [wired]) is in
+        self.write("/etc/pacman.conf", &target_pacman_conf(cfg.steam))?;
 
         let (dir, conf, timeout) = if cfg.mode == Mode::Erase {
             ("/boot", "/boot/limine/limine.conf", 3)
@@ -1447,8 +1454,7 @@ impl Installer<'_> {
         let host = &cfg.hostname;
         self.write("/etc/hostname", &format!("{host}\n"))?;
         self.write("/etc/hosts", &format!("127.0.0.1 localhost\n127.0.1.1 {host}\n::1 localhost\n"))?;
-        // login banner: agetty expands \r (kernel), \n (hostname), \l (tty)
-        self.write("/etc/issue", "Wired Linux \\r (\\n) (\\l)\n\n")?;
+        // the login banner (/etc/issue) comes from wired-setup.service at every boot
 
         // fstab
         let mut fstab = String::from(
@@ -1477,8 +1483,6 @@ impl Installer<'_> {
         }
         fstab += "tmpfs                                       /tmp     tmpfs   defaults,nosuid,nodev  0      0\n";
         self.write("/etc/fstab", &fstab)?;
-        fs::create_dir_all(format!("{TARGET}/tmp")).map_err(|e| e.to_string())?;
-        fs::set_permissions(format!("{TARGET}/tmp"), fs::Permissions::from_mode(0o1777)).ok();
 
         // timezone: symlink into the new system's tzdata, or copy ours if it has none
         let lt = format!("{TARGET}/etc/localtime");
@@ -1490,43 +1494,34 @@ impl Installer<'_> {
             self.copy(&format!("{ZONEINFO_DIR}/{}", cfg.timezone), &lt, 0o644)?;
         }
 
-        // keyboard + hardware clock (runit reads /etc/rc.conf)
-        self.append(
-            "/etc/rc.conf",
-            &format!(
-                "\n# --- set by wired-install ---\nKEYMAP=\"{}\"\nFONT=\"{}\"\nHARDWARECLOCK=\"UTC\"\n",
-                void_keymap(&cfg.keymap),
-                hw::console_font()
-            ),
-        )?;
+        // console keymap and font (also what the LUKS passphrase prompt in the initramfs uses)
+        self.write("/etc/vconsole.conf", &format!("KEYMAP={}\nFONT={}\n", kbd_keymap(&cfg.keymap), hw::console_font()))?;
 
-        // locale: enable it in glibc-locales (generated by xbps-reconfigure later)
+        // locale: enabled in /etc/locale.gen, then generated
         self.write("/etc/locale.conf", &format!("LANG={}\nLC_COLLATE=C\n", cfg.locale))?;
-        let libc_locales = format!("{TARGET}/etc/default/libc-locales");
-        if let Ok(text) = fs::read_to_string(&libc_locales) {
-            let want = format!("#{} ", cfg.locale);
-            let new: String = text
-                .lines()
-                .map(|l| if l.starts_with(&want) { l[1..].to_string() } else { l.to_string() })
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.log(format!("  enable {} in /etc/default/libc-locales", cfg.locale));
-            fs::write(&libc_locales, new + "\n").map_err(|e| e.to_string())?;
+        let gen_path = format!("{TARGET}/etc/locale.gen");
+        let text = fs::read_to_string(&gen_path).map_err(|e| format!("/etc/locale.gen: {e}"))?;
+        match enable_locale(&text, &cfg.locale) {
+            Some(new) => {
+                self.log(format!("  enable {} in /etc/locale.gen", cfg.locale));
+                fs::write(&gen_path, new).map_err(|e| format!("/etc/locale.gen: {e}"))?;
+                self.chroot(&["locale-gen"])?;
+            }
+            None if cfg.locale == "C.UTF-8" => self.log("  C.UTF-8 is built into glibc, nothing to generate"),
+            None => return Err(format!("{} isn't in the new system's /etc/locale.gen", cfg.locale)),
         }
 
-        // runit services
-        if self.exists("/etc/sv") {
-            // full desktops bring NetworkManager (enabled in desktop_setup); two DHCP clients would fight
-            let net = if cfg.desktop.network_manager() { None } else { Some("dhcpcd".to_string()) };
-            let mut services: Vec<String> = net.into_iter().collect();
-            services.extend(["agetty-tty1".into(), "agetty-tty2".into(), "agetty-tty3".into()]);
-            if cfg.kernel_params.contains("console=ttyS0") {
-                services.push("agetty-ttyS0".into());
-            }
-            for s in services {
-                self.enable_service(&s)?;
-            }
+        // the network: full desktops bring NetworkManager (enabled in desktop_setup); the rest get
+        // systemd-networkd (DHCP on every cable and Wi-Fi interface, from wired-base) and resolved
+        if !cfg.desktop.network_manager() {
+            self.enable(&["systemd-networkd.service", "systemd-resolved.service"])?;
+            self.log("  link /etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf");
+            let rc = format!("{TARGET}/etc/resolv.conf");
+            let _ = fs::remove_file(&rc);
+            symlink("/run/systemd/resolve/stub-resolv.conf", &rc).map_err(|e| format!("/etc/resolv.conf: {e}"))?;
         }
+        // the clock (pacman checks signature dates; TLS checks certificates)
+        self.enable(&["systemd-timesyncd.service"])?;
 
         // sudo for the wheel group
         if self.exists("/usr/bin/sudo") {
@@ -1545,34 +1540,12 @@ impl Installer<'_> {
         Ok(())
     }
 
-    /// runit: link /etc/sv/<name> into the default runlevel.
-    fn enable_service(&self, s: &str) -> R {
-        if !self.exists(&format!("/etc/sv/{s}")) {
-            self.log(format!("  service {s} not available, skipping"));
-            return Ok(());
-        }
-        let link = format!("{TARGET}/etc/runit/runsvdir/default/{s}");
-        if Path::new(&link).symlink_metadata().is_err() {
-            fs::create_dir_all(format!("{TARGET}/etc/runit/runsvdir/default")).ok();
-            self.log(format!("  enable service {s}"));
-            symlink(format!("/etc/sv/{s}"), &link).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
-    /// `link` (inside the new system) -> `target` (absolute path in the new system).
-    fn link(&self, target: &str, link: &str) -> R {
-        if !self.exists(target) {
-            self.log(format!("  {target} not found, skipping {link}"));
-            return Ok(());
-        }
-        let full = format!("{TARGET}{link}");
-        if let Some(parent) = Path::new(&full).parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let _ = fs::remove_file(&full);
-        self.log(format!("  link {link} -> {target}"));
-        symlink(target, &full).map_err(|e| format!("{link}: {e}"))
+    /// systemd units, enabled in the new system (systemctl works offline in a chroot). A unit
+    /// that doesn't exist fails the install: every one named here comes from a package it has.
+    fn enable(&self, units: &[&str]) -> R {
+        let mut args = vec!["systemctl", "enable"];
+        args.extend_from_slice(units);
+        self.chroot(&args)
     }
 
     /// Services and config for the chosen desktop (the packages are already in).
@@ -1582,46 +1555,35 @@ impl Installer<'_> {
             return Ok(());
         }
         self.log(format!("  setting up {}", d.label()));
-        // seat/session management: elogind (started next to dbus, polkit is dbus-activated)
-        self.enable_service("dbus")?;
-        self.enable_service("elogind")?;
-        // (wired-base keeps elogind a runit service: /etc/dbus-1/system-services/org.freedesktop.login1.service)
+        // PipeWire's user units are enabled by its own packages; logind and dbus are systemd's
         if d.network_manager() {
-            self.enable_service("NetworkManager")?;
+            self.enable(&["NetworkManager.service"])?;
         }
-        // the desktops' Bluetooth panels talk to bluetoothd (idle without an adapter)
-        self.enable_service("bluetoothd")?;
-
-        // PipeWire as the sound server: session manager + PulseAudio replacement + ALSA plugin
-        self.link("/usr/share/examples/wireplumber/10-wireplumber.conf", "/etc/pipewire/pipewire.conf.d/10-wireplumber.conf")?;
-        self.link("/usr/share/examples/pipewire/20-pipewire-pulse.conf", "/etc/pipewire/pipewire.conf.d/20-pipewire-pulse.conf")?;
-        self.link("/usr/share/alsa/alsa.conf.d/50-pipewire.conf", "/etc/alsa/conf.d/50-pipewire.conf")?;
-        self.link("/usr/share/alsa/alsa.conf.d/99-pipewire-default.conf", "/etc/alsa/conf.d/99-pipewire-default.conf")?;
-        // GNOME, Plasma and Xfce run XDG autostart entries; Sway and labwc get their own line
-        self.link("/usr/share/applications/pipewire.desktop", "/etc/xdg/autostart/pipewire.desktop")?;
+        // the desktops' Bluetooth panels talk to bluetoothd (it doesn't start without an adapter)
+        self.enable(&["bluetooth.service"])?;
 
         match d {
             Desktop::Sway | Desktop::Labwc => {
                 let (session, name) = if d == Desktop::Sway { ("sway", "Sway") } else { ("labwc", "labwc") };
+                // greetd's own user is `greeter`, and it takes tty1 over from getty
                 self.write(
                     "/etc/greetd/config.toml",
                     &format!(
                         "# greetd — written by wired-install. tuigreet asks for user + password,\n\
-                         # then starts {name} in its own D-Bus session.\n\
+                         # then starts {name}.\n\
                          [terminal]\n\
-                         vt = 7\n\
+                         vt = 1\n\
                          \n\
                          [default_session]\n\
-                         command = \"tuigreet --time --asterisks --greeting 'Wired Linux' --cmd 'dbus-run-session {session}'\"\n\
-                         user = \"_greeter\"\n"
+                         command = \"tuigreet --time --asterisks --greeting 'Wired Linux' --cmd {session}\"\n\
+                         user = \"greeter\"\n"
                     ),
                 )?;
                 if d == Desktop::Sway {
-                    // Void's /etc/sway/config ends with: include /etc/sway/config.d/*
+                    // /etc/sway/config ends with: include /etc/sway/config.d/*
                     self.write(
-                        "/etc/sway/config.d/50-wired.conf",
-                        "# Wired Linux: audio, notifications, wallpaper\n\
-                         exec pipewire\n\
+                        "/etc/sway/config.d/60-wired.conf",
+                        "# Wired Linux: notifications, wallpaper\n\
                          exec mako\n\
                          output * bg /usr/share/backgrounds/wired/field.svg fill #141210\n",
                     )?;
@@ -1629,8 +1591,7 @@ impl Installer<'_> {
                     // system-wide fallback; a ~/.config/labwc/autostart replaces it
                     self.write(
                         "/etc/xdg/labwc/autostart",
-                        "# Wired Linux: audio, notifications, wallpaper\n\
-                         pipewire >/dev/null 2>&1 &\n\
+                        "# Wired Linux: notifications, wallpaper\n\
                          mako >/dev/null 2>&1 &\n\
                          swaybg -i /usr/share/backgrounds/wired/field.svg -m fill -c '#141210' >/dev/null 2>&1 &\n",
                     )?;
@@ -1650,58 +1611,33 @@ impl Installer<'_> {
                      Current=breeze\n",
                 )?;
             }
-            Desktop::Gnome => {
-                if self.exists("/usr/bin/glib-compile-schemas") {
-                    self.chroot(&["glib-compile-schemas", "/usr/share/glib-2.0/schemas"])?;
-                }
-                if self.exists("/usr/bin/dconf") {
-                    self.chroot(&["dconf", "update"])?;
-                }
-            }
+            // GNOME's schemas and dconf are compiled by glib2's and dconf's pacman hooks
             _ => {}
         }
-        match d.display_manager() {
-            // linked once wired-base is in (wired_services)
-            Some("greetd") | Some("sddm") => {}
-            Some(dm) => self.enable_service(dm)?,
-            None => {}
+        if let Some(dm) = d.display_manager() {
+            self.enable(&[&format!("{dm}.service")])?;
         }
         Ok(())
     }
 
-    /// wired-zram, wired-wifi, wired-greetd/wired-sddm.
+    /// What comes with wired-base: the console palette and banner, and zram swap, which
+    /// wired-base turns on everywhere unless the install asked for other swap.
     fn wired_services(&self) -> R {
-        let cfg = self.cfg;
-        if cfg.swap == Swap::Zram {
-            self.enable_service("wired-zram")?;
-        }
-        if !cfg.desktop.network_manager() {
-            self.enable_service("wired-wifi")?;
-        }
-        if cfg.desktop.display_manager() == Some("greetd") {
-            if !self.exists("/etc/sv/greetd") || !self.exists("/etc/sv/wired-greetd") {
-                return Err("greetd's service is missing (greetd or wired-base not installed)".into());
-            }
-            // enabled under greetd's own name: sv status|restart greetd
-            let link = format!("{TARGET}/etc/runit/runsvdir/default/greetd");
-            let _ = fs::remove_file(&link);
-            self.log("  enable service greetd (/etc/sv/wired-greetd: starts once elogind is up)");
-            symlink("/etc/sv/wired-greetd", &link).map_err(|e| e.to_string())?;
-        }
-        if cfg.desktop.display_manager() == Some("sddm") {
-            if !self.exists("/etc/sv/sddm") || !self.exists("/etc/sv/wired-sddm") {
-                return Err("sddm's service is missing (sddm or wired-base not installed)".into());
-            }
-            let link = format!("{TARGET}/etc/runit/runsvdir/default/sddm");
-            let _ = fs::remove_file(&link);
-            self.log("  enable service sddm (/etc/sv/wired-sddm: starts once elogind is up)");
-            symlink("/etc/sv/wired-sddm", &link).map_err(|e| e.to_string())?;
+        self.enable(&["wired-setup.service"])?;
+        if self.cfg.swap != Swap::Zram {
+            // zram-generator's documented way to switch off a vendor config file
+            let off = "/etc/systemd/zram-generator.conf.d/10-wired.conf";
+            self.log(format!("  zram off ({} swap): link {off} -> /dev/null", self.cfg.swap.key()));
+            fs::create_dir_all(format!("{TARGET}/etc/systemd/zram-generator.conf.d")).map_err(|e| e.to_string())?;
+            let _ = fs::remove_file(format!("{TARGET}{off}"));
+            symlink("/dev/null", format!("{TARGET}{off}")).map_err(|e| format!("{off}: {e}"))?;
         }
         Ok(())
     }
 
     /// Wi-Fi networks saved in the live system (the `wifi` command) go to the new system:
-    /// wpa_supplicant's file without NetworkManager, NetworkManager connections with it.
+    /// wpa_supplicant's file without NetworkManager (wired-base's udev rule starts wired-wifi@
+    /// on every Wi-Fi interface when the file exists), NetworkManager connections with it.
     fn wifi_networks(&self) -> R {
         let live = "/etc/wpa_supplicant/wpa_supplicant.conf";
         let Ok(text) = fs::read_to_string(live) else { return Ok(()) };
@@ -1734,30 +1670,52 @@ impl Installer<'_> {
         Ok(())
     }
 
-    /// One-shot runit service for automated tests: on the first boot it waits for the network,
-    /// checks every enabled service is running, prints the result to the serial port
-    /// ("WIRED-SELFTEST: PASS" or "FAIL <what>"), removes itself and powers off.
+    /// A one-shot systemd unit for automated tests: on the first boot it waits for the boot to
+    /// finish and for the network, checks no unit failed and the expected ones run, prints the
+    /// result to the serial port ("WIRED-SELFTEST: PASS" or "FAIL <what>"), disables itself and
+    /// powers off.
     fn selftest(&self) -> R {
-        self.log("  selftest: the first boot reports on the serial port and powers off");
-        self.write("/etc/sv/wired-selftest/run", SELFTEST_RUN)?;
-        let run = format!("{TARGET}/etc/sv/wired-selftest/run");
-        fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-        // like Void's own services: runit's state lives in /run (/ may still be read-only)
-        let _ = symlink("/run/runit/supervise.wired-selftest", format!("{TARGET}/etc/sv/wired-selftest/supervise"));
-        // what this install should have: the self-test checks it
         let cfg = self.cfg;
+        self.log("  selftest: the first boot reports on the serial port and powers off");
+        self.write("/etc/wired-selftest/run", SELFTEST_RUN)?;
+        fs::set_permissions(format!("{TARGET}/etc/wired-selftest/run"), fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        // Type=exec: the boot doesn't wait for it, so `systemctl is-system-running --wait` in it
+        // can (no After=multi-user.target: the target already orders itself after its wants)
         self.write(
-            "/etc/sv/wired-selftest/expect",
+            "/etc/systemd/system/wired-selftest.service",
+            "[Unit]\n\
+             Description=Wired Linux self-test (automated tests: reports on ttyS0, then powers off)\n\
+             \n\
+             [Service]\n\
+             Type=exec\n\
+             ExecStart=/etc/wired-selftest/run\n\
+             \n\
+             [Install]\n\
+             WantedBy=multi-user.target\n",
+        )?;
+        // what this install should have: the self-test checks it
+        let mut units = vec!["wired-setup.service", "systemd-timesyncd.service"];
+        if cfg.desktop.network_manager() {
+            units.push("NetworkManager.service");
+        } else {
+            units.extend(["systemd-networkd.service", "systemd-resolved.service"]);
+        }
+        if cfg.desktop.graphical() {
+            units.push("display-manager.service");
+        }
+        self.write(
+            "/etc/wired-selftest/expect",
             &format!(
-                "FS={}\nLUKS={}\nSWAP={}\nSTEAM={}\nDESKTOP=\"{}\"\n",
+                "FS={}\nLUKS={}\nSWAP={}\nSTEAM={}\nDESKTOP=\"{}\"\nUNITS=\"{}\"\n",
                 cfg.fs.label(),
                 u8::from(cfg.encrypt.is_some()),
                 cfg.swap.key(),
                 u8::from(cfg.steam),
-                if cfg.desktop.graphical() { cfg.desktop.label() } else { "" }
+                if cfg.desktop.graphical() { cfg.desktop.label() } else { "" },
+                units.join(" ")
             ),
         )?;
-        self.enable_service("wired-selftest")
+        self.enable(&["wired-selftest.service"])
     }
 
     fn users(&self) -> R {
@@ -1770,30 +1728,15 @@ impl Installer<'_> {
 
         let Some(u) = &cfg.user else { return Ok(()) };
 
-        let passwd_path = format!("{TARGET}/etc/passwd");
-        let passwd = fs::read_to_string(&passwd_path).map_err(|e| format!("/etc/passwd: {e}"))?;
+        let passwd = fs::read_to_string(format!("{TARGET}/etc/passwd")).map_err(|e| format!("/etc/passwd: {e}"))?;
         if passwd.lines().any(|l| l.split(':').next() == Some(u.name.as_str())) {
             return Err(format!("user '{}' already exists in the new system", u.name));
         }
-        let uid = (1000..60000)
-            .find(|id| !passwd.lines().any(|l| l.split(':').nth(2) == Some(&id.to_string())))
-            .unwrap_or(1000);
-        let shell = if self.exists("/bin/bash") { "/bin/bash" } else { "/bin/sh" };
-        self.append("/etc/passwd", &format!("{0}:x:{uid}:{uid}:{0}:/home/{0}:{shell}\n", u.name))?;
-        self.append("/etc/group", &format!("{}:x:{uid}:\n", u.name))?;
-        let groups = ["wheel", "audio", "video", "input", "storage", "cdrom", "optical", "plugdev", "kvm", "users"];
-        self.add_to_groups(&u.name, &groups)?;
+        // its own group, home from /etc/skel, and sudo through wheel; logind gives the seat's
+        // user the audio, video and input devices, so no other groups
+        self.chroot(&["useradd", "--create-home", "--user-group", "--groups", "wheel", "--shell", "/bin/bash", &u.name])?;
         let hash = self.hash(&u.password)?;
-        self.set_shadow(&u.name, &hash, days)?;
-
-        let home = format!("{TARGET}/home/{}", u.name);
-        fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-        if self.exists("/etc/skel") {
-            self.sh("cp", &["-a", &format!("{TARGET}/etc/skel/."), &home])?;
-        }
-        self.sh("chown", &["-R", &format!("{uid}:{uid}"), &home])?;
-        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).ok();
-        Ok(())
+        self.set_shadow(&u.name, &hash, days)
     }
 
     /// SHA-512 crypt hash, made by the live system's BusyBox (password via stdin).
@@ -1835,38 +1778,40 @@ impl Installer<'_> {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())
     }
 
-    fn add_to_groups(&self, user: &str, groups: &[&str]) -> R {
-        let path = format!("{TARGET}/etc/group");
-        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let mut added = Vec::new();
-        let new: Vec<String> = text
-            .lines()
-            .map(|l| {
-                let f: Vec<&str> = l.splitn(4, ':').collect();
-                if f.len() == 4 && groups.contains(&f[0]) {
-                    added.push(f[0].to_string());
-                    let members = if f[3].is_empty() { user.to_string() } else { format!("{},{user}", f[3]) };
-                    format!("{}:{}:{}:{members}", f[0], f[1], f[2])
-                } else {
-                    l.to_string()
-                }
-            })
-            .collect();
-        self.log(format!("  add {user} to groups: {}", added.join(", ")));
-        fs::write(&path, new.join("\n") + "\n").map_err(|e| e.to_string())
-    }
-
+    /// /proc, /sys, /dev and /run in the new system, as pacstrap mounts them.
     fn mount_pseudo(&self) -> R {
-        for (fs_type, dir) in [("proc", "proc"), ("sysfs", "sys"), ("devtmpfs", "dev"), ("tmpfs", "run")] {
+        for (fs_type, dir, opts) in [
+            ("proc", "proc", ""),
+            ("sysfs", "sys", ""),
+            ("devtmpfs", "dev", ""),
+            ("devpts", "dev/pts", "gid=5,mode=620"),
+            ("tmpfs", "dev/shm", "mode=1777"),
+            ("tmpfs", "run", "mode=0755"),
+        ] {
             let target = format!("{TARGET}/{dir}");
             fs::create_dir_all(&target).ok();
-            self.sh("mount", &["-t", fs_type, fs_type, &target])?;
+            if opts.is_empty() {
+                self.sh("mount", &["-t", fs_type, fs_type, &target])?;
+            } else {
+                self.sh("mount", &["-t", fs_type, "-o", opts, fs_type, &target])?;
+            }
+            if dir == "dev" {
+                // what systemd makes in /dev, and bash's <(...) needs: pacman-key and dracut
+                // use it. A devtmpfs isn't born with them
+                for (link, to) in [("fd", "/proc/self/fd"), ("stdin", "/proc/self/fd/0"), ("stdout", "/proc/self/fd/1"), ("stderr", "/proc/self/fd/2")] {
+                    let at = format!("{target}/{link}");
+                    if fs::symlink_metadata(&at).is_err() {
+                        symlink(to, &at).map_err(|e| format!("{at}: {e}"))?;
+                    }
+                }
+            }
         }
         Ok(())
     }
 
     fn umount_pseudo(&self) {
-        for dir in ["run", "dev", "sys", "proc"] {
+        self.stop_gpg_agent();
+        for dir in ["run", "dev/shm", "dev/pts", "dev", "sys", "proc"] {
             let _ = Command::new("umount").arg(format!("{TARGET}/{dir}")).stderr(Stdio::null()).status();
         }
     }
@@ -1875,7 +1820,7 @@ impl Installer<'_> {
 /// Reads a pipe and sends every line (split on \n and \r) to the log; returns all of it.
 fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool, track: bool) -> String {
     let mut all = String::new();
-    let mut progress = XbpsProgress::default();
+    let mut progress = PacmanProgress::default();
     let mut reader = BufReader::new(pipe);
     let mut buf = Vec::new();
     loop {
@@ -1903,38 +1848,50 @@ fn stream_lines(pipe: impl Read, tx: &Sender<Msg>, log: bool, track: bool) -> St
     all
 }
 
+/// How far one pacman run is, from its output without a progress bar (stdout isn't a terminal):
+/// "Packages (N) ...", then " name-ver-arch downloading..." as each download starts, "checking
+/// keyring..." once they're all in, "installing name..." per package, and "(i/n) hook" lines
+/// after ":: Running post-transaction hooks...".
 #[derive(Default)]
-struct XbpsProgress {
+struct PacmanProgress {
     total: usize,
-    downloads: usize,
-    downloaded: usize,
-    unpacked: usize,
-    configured: usize,
+    downloading: usize,
+    /// every package is downloaded (or was cached)
+    fetched: bool,
+    installed: usize,
+    post_hooks: bool,
+    hook: (usize, usize),
 }
 
-impl XbpsProgress {
+impl PacmanProgress {
     fn feed(&mut self, line: &str) -> bool {
         let line = line.trim();
-        if let Some((n, rest)) = line.split_once(' ')
-            && let Ok(n) = n.parse::<usize>()
-        {
-            let rest = rest.trim_start_matches("packages ").trim_start_matches("package ");
-            match rest {
-                "will be downloaded:" => self.downloads += n,
-                "will be installed:" | "will be updated:" | "will be reinstalled:" | "will be downgraded:" => self.total += n,
-                _ => return false,
-            }
-            return true;
+        if let Some(rest) = line.strip_prefix("Packages (") {
+            return match rest.split(')').next().and_then(|n| n.parse().ok()) {
+                Some(n) => {
+                    self.total = n;
+                    true
+                }
+                None => false,
+            };
         }
+        // the database downloads come before the package list: not counted
         if self.total == 0 {
             return false;
         }
-        if line.contains(".xbps: ") && line.contains("[avg rate:") {
-            self.downloaded += 1;
-        } else if line.ends_with(": unpacking ...") {
-            self.unpacked += 1;
-        } else if line.ends_with("installed successfully.") || line.ends_with("updated successfully.") {
-            self.configured += 1;
+        if line.ends_with(" downloading...") {
+            self.downloading += 1;
+        } else if line == "checking keyring..." {
+            self.fetched = true;
+        } else if ["installing ", "upgrading ", "reinstalling ", "downgrading "].iter().any(|p| line.starts_with(p))
+            && line.ends_with("...")
+        {
+            self.fetched = true;
+            self.installed += 1;
+        } else if line == ":: Running post-transaction hooks..." {
+            self.post_hooks = true;
+        } else if let Some(h) = hook_counter(line).filter(|_| self.post_hooks) {
+            self.hook = h;
         } else {
             return false;
         }
@@ -1943,33 +1900,121 @@ impl XbpsProgress {
 
     fn ratio(&self) -> f64 {
         let part = |done: usize, of: usize| if of == 0 { 1.0 } else { (done as f64 / of as f64).min(1.0) };
-        0.6 * part(self.downloaded, self.downloads) + 0.25 * part(self.unpacked, self.total) + 0.15 * part(self.configured, self.total)
+        // a download is counted when it starts (up to 5 run at once): it isn't done until the
+        // keyring check
+        let dl = if self.fetched { 1.0 } else { part(self.downloading, self.total) * 0.95 };
+        let hooks = if self.post_hooks { part(self.hook.0, self.hook.1) } else { 0.0 };
+        0.6 * dl + 0.3 * part(self.installed, self.total) + 0.1 * hooks
     }
 
     fn label(&self) -> String {
-        if self.downloads > 0 && self.downloaded < self.downloads {
-            format!("downloading {}/{} packages", self.downloaded, self.downloads)
-        } else if self.unpacked < self.total {
-            format!("unpacking {}/{} packages", self.unpacked, self.total)
+        if !self.fetched {
+            format!("downloading {}/{} packages", self.downloading.min(self.total), self.total)
+        } else if !self.post_hooks {
+            format!("installing {}/{} packages", self.installed, self.total)
         } else {
-            format!("configuring {}/{} packages", self.configured, self.total)
+            format!("finishing ({}/{})", self.hook.0, self.hook.1)
         }
     }
 }
 
+/// "( 3/12) Creating system user accounts..." -> (3, 12)
+fn hook_counter(line: &str) -> Option<(usize, usize)> {
+    let (count, _) = line.strip_prefix('(')?.split_once(')')?;
+    let (i, n) = count.split_once('/')?;
+    Some((i.trim().parse().ok()?, n.trim().parse().ok()?))
+}
+
+/// The last "error: ..." line of a command's stderr (pacman's, cryptsetup's...).
+fn last_error(stderr: &str) -> Option<String> {
+    stderr.lines().rev().find_map(|l| l.trim().strip_prefix("error: ").map(|e| e.trim().to_string())).filter(|e| !e.is_empty())
+}
+
+/// pacman's settings while installing: Arch's repositories from the chosen mirror ([multilib]
+/// for Steam), then the ISO's own [wired] repository. Microcode goes in the initramfs (dracut),
+/// so its /boot images, which would land on the EFI partition, are left out.
+fn install_conf(mirror: &str, multilib: bool) -> String {
+    let server = mirror_server(mirror);
+    let mut c = String::from(
+        "# wired-install: pacman's settings for the install (the new system has its own)\n\
+         [options]\n\
+         Architecture = auto\n\
+         CheckSpace\n\
+         ParallelDownloads = 5\n\
+         SigLevel = Required DatabaseOptional\n\
+         LocalFileSigLevel = Optional\n\
+         NoExtract = boot/amd-ucode.img boot/intel-ucode.img\n\n",
+    );
+    let mut repos = vec!["core", "extra"];
+    if multilib {
+        repos.push("multilib");
+    }
+    for repo in repos {
+        c += &format!("[{repo}]\nServer = {server}\n\n");
+    }
+    c += &format!("[wired]\nServer = file://{WIRED_REPO}\n");
+    c
+}
+
+/// The new system's /etc/pacman.d/mirrorlist: the mirror picked, then Arch's GeoDNS one as the
+/// fallback (pacman tries them in order).
+fn target_mirrorlist(mirror: &str) -> String {
+    let mut m = String::from("# Arch Linux mirrors, picked in wired-install (tried in order). More: https://archlinux.org/mirrorlist/\n");
+    let picked = mirror_server(mirror);
+    let fallback = mirror_server(MIRRORS[0].0);
+    m += &format!("Server = {picked}\n");
+    if picked != fallback {
+        m += &format!("Server = {fallback}\n");
+    }
+    m
+}
+
+/// The new system's /etc/pacman.conf: Wired's template, with [multilib] for Steam.
+fn target_pacman_conf(multilib: bool) -> String {
+    if multilib {
+        PACMAN_CONF.replacen("[wired]", "[multilib]\nInclude = /etc/pacman.d/mirrorlist\n\n[wired]", 1)
+    } else {
+        PACMAN_CONF.to_string()
+    }
+}
+
+/// /etc/locale.gen with `locale` uncommented, or None if it isn't listed.
+fn enable_locale(text: &str, locale: &str) -> Option<String> {
+    let want = format!("#{locale} ");
+    let mut found = false;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| {
+            if !found && l.starts_with(&want) {
+                found = true;
+                &l[1..]
+            } else {
+                l
+            }
+        })
+        .collect();
+    found.then(|| lines.join("\n") + "\n")
+}
+
+/// Can pacman sync `core` from this mirror? A throwaway database in /tmp, 30 s at most.
 pub fn check_mirror(mirror: &str) -> Result<(), String> {
-    let mirror = mirror.trim_end_matches('/');
-    let host = mirror.split("://").nth(1).unwrap_or(mirror).split('/').next().unwrap_or(mirror).to_string();
-    let root = "/tmp/wired-netcheck";
-    let _ = fs::create_dir_all(root);
-    let mut child = Command::new("xbps-query")
-        .args(["-i", "-M", "-R", "--repository", mirror, "-r", root, "-p", "pkgver", "base-system"])
-        .envs([("XBPS_ARCH", "x86_64"), ("SSL_CA_CERT_FILE", CA_BUNDLE)])
+    let server = mirror_server(mirror);
+    let host = server.split("://").nth(1).unwrap_or(&server).split('/').next().unwrap_or(&server).to_string();
+    let dir = "/tmp/wired-netcheck";
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(format!("{dir}/db")).map_err(|e| format!("{dir}: {e}"))?;
+    let conf = format!("{dir}/pacman.conf");
+    fs::write(&conf, format!("[options]\nArchitecture = auto\nSigLevel = Never\n\n[core]\nServer = {server}\n"))
+        .map_err(|e| format!("{conf}: {e}"))?;
+    let mut child = Command::new("pacman")
+        .args(["--config", &conf, "--dbpath", &format!("{dir}/db"), "--logfile", &format!("{dir}/pacman.log")])
+        .args(["--noprogressbar", "-Sy"])
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("can't run xbps-query: {e}"))?;
+        .map_err(|e| format!("can't run pacman: {e}"))?;
     let mut stderr = child.stderr.take().unwrap();
     let reader = thread::spawn(move || {
         let mut s = String::new();
@@ -1990,13 +2035,26 @@ pub fn check_mirror(mirror: &str) -> Result<(), String> {
         waited += Duration::from_millis(200);
     };
     let err = reader.join().unwrap_or_default();
-    let detail = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
     match status {
         None => Err(format!("{host} didn't answer in 30 seconds")),
         Some(st) if st.success() => Ok(()),
-        Some(st) if st.code() == Some(2) => Err(format!("{host} answered, but it has no base-system: is it a Void Linux (glibc) repository?")),
-        Some(_) if detail.is_empty() => Err(format!("can't reach {host}")),
-        Some(_) => Err(format!("can't reach {host}: {}", detail.trim_start_matches("ERROR: "))),
+        Some(_) => Err(mirror_error(&host, &err)),
+    }
+}
+
+/// What a failed `pacman -Sy` against a mirror means, from its stderr:
+/// "error: failed retrieving file 'core.db' from HOST : WHY".
+fn mirror_error(host: &str, stderr: &str) -> String {
+    let why = stderr.lines().find_map(|l| l.split_once("failed retrieving file").and_then(|(_, r)| r.split_once(" : ")).map(|(_, w)| w.trim()));
+    match why {
+        Some(w) if w.contains("returned error: 404") => {
+            format!("{host} answered, but it has no core.db: is it an Arch Linux mirror?")
+        }
+        Some(w) => format!("can't reach {host}: {w}"),
+        None => match last_error(stderr) {
+            Some(e) => format!("can't reach {host}: {e}"),
+            None => format!("can't reach {host}"),
+        },
     }
 }
 
@@ -2125,28 +2183,89 @@ mod tests {
         assert_eq!(btrfs_opts("@home"), "subvol=@home,compress=zstd:1,noatime");
     }
 
+    /// A real `pacman -r ROOT -Sy --noconfirm --noprogressbar iana-etc tzdata` (pacman 7.1, its
+    /// stdout not a terminal), then a hook run like the ones in a real install.
     #[test]
-    fn xbps_progress() {
-        let out = "[*] Updating repository `https://repo-fastly.voidlinux.org/current/x86_64-repodata' ...\n2 packages will be downloaded:\n\n  xbps-triggers-0.131_1 \n  base-files-0.146_1 \n2 packages will be installed:\n\n  xbps-triggers-0.131_1 \n  base-files-0.146_1 \n\nSize to download:               73KB\n\n[*] Downloading packages\nxbps-triggers-0.131_1.x86_64.xbps.sig2: [512B 100%] 17MB/s ETA: 00m00s\nxbps-triggers-0.131_1.x86_64.xbps.sig2: 512B [avg rate: 17MB/s]\nxbps-triggers-0.131_1.x86_64.xbps: [11KB 37%] 5102KB/s ETA: 00m00s\nxbps-triggers-0.131_1.x86_64.xbps: 11KB [avg rate: 13MB/s]\n";
-        let mut p = XbpsProgress::default();
+    fn pacman_progress() {
+        let out = ":: Synchronizing package databases...\n core downloading...\n extra downloading...\nresolving dependencies...\nlooking for conflicting packages...\n\nPackages (2) iana-etc-20260617-1  tzdata-2026f-1\n\nTotal Download Size:   0.69 MiB\nTotal Installed Size:  5.68 MiB\n\n:: Proceed with installation? [Y/n] \n:: Retrieving packages...\n iana-etc-20260617-1-any downloading...\n";
+        let mut p = PacmanProgress::default();
         for l in out.lines() {
             p.feed(l);
         }
-        assert_eq!((p.total, p.downloads, p.downloaded), (2, 2, 1));
-        assert!((p.ratio() - 0.3).abs() < 1e-9);
+        assert_eq!((p.total, p.downloading, p.fetched), (2, 1, false));
         assert_eq!(p.label(), "downloading 1/2 packages");
-        for l in [
-            "base-files-0.146_1.x86_64.xbps: 61KB [avg rate: -- stalled --]",
-            "xbps-triggers-0.131_1: unpacking ...",
-            "base-files-0.146_1: unpacking ...",
-            "xbps-triggers-0.131_1: configuring ...",
-            "xbps-triggers-0.131_1: installed successfully.",
-        ] {
+        assert!((p.ratio() - 0.6 * 0.5 * 0.95).abs() < 1e-9);
+        for l in [" tzdata-2026f-1-x86_64 downloading...", "checking keyring...", "checking package integrity..."] {
             p.feed(l);
         }
-        assert_eq!(p.label(), "configuring 1/2 packages");
-        p.feed("base-files-0.146_1: installed successfully.");
+        assert_eq!(p.label(), "installing 0/2 packages");
+        assert!((p.ratio() - 0.6).abs() < 1e-9);
+        for l in ["loading package files...", "checking for file conflicts...", ":: Processing package changes...", "installing iana-etc..."] {
+            p.feed(l);
+        }
+        assert_eq!(p.label(), "installing 1/2 packages");
+        for l in ["installing tzdata...", "Optional dependencies for tzdata", "    bash: for tzselect", ":: Running post-transaction hooks...", "( 1/10) Arming ConditionNeedsUpdate..."] {
+            p.feed(l);
+        }
+        assert_eq!(p.label(), "finishing (1/10)");
+        p.feed("(10/10) Updating the info directory file...");
         assert!((p.ratio() - 1.0).abs() < 1e-9);
-        assert!(!p.feed("2 downloaded, 2 installed, 0 updated, 2 configured, 0 removed, 0 on hold."));
+        assert!(!p.feed("error: command failed to execute correctly"));
+    }
+
+    /// Nothing to download (a reinstall): "checking keyring..." is the first sign of progress.
+    #[test]
+    fn pacman_progress_cached() {
+        let out = "warning: iana-etc-20260617-1 is up to date -- reinstalling\nresolving dependencies...\nlooking for conflicting packages...\n\nPackages (1) iana-etc-20260617-1\n\nTotal Installed Size:  4.02 MiB\nNet Upgrade Size:      0.00 MiB\n\n:: Proceed with installation? [Y/n] \nchecking keyring...\nchecking package integrity...\nloading package files...\nchecking for file conflicts...\n:: Processing package changes...\nreinstalling iana-etc...\n:: Running post-transaction hooks...\n( 1/10) Testing a hook...\n";
+        let mut p = PacmanProgress::default();
+        for l in out.lines() {
+            p.feed(l);
+        }
+        assert_eq!((p.total, p.installed, p.hook), (1, 1, (1, 10)));
+        assert!((p.ratio() - 0.91).abs() < 1e-9);
+        // a pre-transaction hook's counter isn't the end of the run
+        let mut q = PacmanProgress::default();
+        for l in ["Packages (1) x-1-1", ":: Running pre-transaction hooks...", "(1/1) Taking a snapshot..."] {
+            q.feed(l);
+        }
+        assert_eq!(q.hook, (0, 0));
+    }
+
+    #[test]
+    fn mirrors_and_pacman_conf() {
+        assert_eq!(mirror_server("https://geo.mirror.pkgbuild.com/"), "https://geo.mirror.pkgbuild.com/$repo/os/$arch");
+        assert_eq!(mirror_server("https://m.example/arch/$repo/os/$arch"), "https://m.example/arch/$repo/os/$arch");
+        assert_eq!(mirror_server("/srv/arch"), "file:///srv/arch/$repo/os/$arch");
+        let c = install_conf(MIRRORS[0].0, false);
+        assert!(c.contains("[core]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n"));
+        assert!(!c.contains("[multilib]"));
+        assert!(c.ends_with("[wired]\nServer = file:///usr/lib/wired/repo\n"));
+        assert!(install_conf(MIRRORS[0].0, true).contains("[multilib]\nServer = "));
+        let t = target_pacman_conf(true);
+        let (ml, wired) = (t.find("[multilib]").unwrap(), t.find("[wired]").unwrap());
+        assert!(t.find("[extra]").unwrap() < ml && ml < wired);
+        assert!(!target_pacman_conf(false).contains("[multilib]"));
+        assert!(PACMAN_CONF.contains("Include = /etc/pacman.d/wired-mirrorlist"));
+        assert_eq!(target_mirrorlist(MIRRORS[0].0).matches("Server = ").count(), 1);
+        assert!(target_mirrorlist(MIRRORS[3].0).ends_with("Server = https://mirror.ufscar.br/archlinux/$repo/os/$arch\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n"));
+    }
+
+    #[test]
+    fn errors() {
+        let e = "error: failed retrieving file 'core.db' from geo.mirror.pkgbuild.com : The requested URL returned error: 404\nerror: failed to synchronize all databases (failed to retrieve some files)\n";
+        assert_eq!(mirror_error("geo.mirror.pkgbuild.com", e), "geo.mirror.pkgbuild.com answered, but it has no core.db: is it an Arch Linux mirror?");
+        let e = "error: failed retrieving file 'core.db' from no-such-host.invalid : Could not resolve host: no-such-host.invalid\nwarning: fatal error from no-such-host.invalid, skipping for the remainder of this transaction\nerror: failed to synchronize all databases (invalid url for server)\n";
+        assert_eq!(mirror_error("no-such-host.invalid", e), "can't reach no-such-host.invalid: Could not resolve host: no-such-host.invalid");
+        assert_eq!(last_error("warning: x\nerror: target not found: nvimm\n"), Some("target not found: nvimm".into()));
+        assert_eq!(last_error("all good\n"), None);
+    }
+
+    #[test]
+    fn locale_gen() {
+        let text = "# Configuration file for locale-gen\n#\n#en_GB.UTF-8 UTF-8  \n#en_US ISO-8859-1  \n#en_US.UTF-8 UTF-8  \n#pt_BR.UTF-8 UTF-8  \n";
+        let new = enable_locale(text, "en_US.UTF-8").unwrap();
+        assert!(new.contains("\nen_US.UTF-8 UTF-8  \n"));
+        assert!(new.contains("\n#en_US ISO-8859-1  \n") && new.contains("\n#pt_BR.UTF-8 UTF-8  \n"));
+        assert_eq!(enable_locale(text, "xx_XX.UTF-8"), None);
     }
 }

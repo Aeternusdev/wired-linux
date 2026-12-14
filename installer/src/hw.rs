@@ -26,14 +26,23 @@ fn pci(vendor: &str, class: &str) -> Vec<String> {
     out
 }
 
+/// USB devices from `vendor` (4 hex digits, e.g. "0bda").
+fn usb(vendor: &str) -> bool {
+    let Ok(rd) = fs::read_dir("/sys/bus/usb/devices") else { return false };
+    rd.flatten().any(|e| fs::read_to_string(e.path().join("idVendor")).is_ok_and(|v| v.trim() == vendor))
+}
+
+/// The CPU's vendor string, e.g. "AuthenticAMD".
+fn cpu_vendor() -> String {
+    fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("vendor_id").map(|v| v.trim_start_matches([' ', '\t', ':']).to_string())))
+        .unwrap_or_default()
+}
+
 /// AMD/ATI display controllers.
 pub fn amd_gpus() -> Vec<String> {
     pci("0x1002", "0x03")
-}
-
-/// An AMD CPU (its microcode ships in linux-firmware-amd too).
-pub fn amd_cpu() -> bool {
-    fs::read_to_string("/proc/cpuinfo").map(|s| s.contains("AuthenticAMD")).unwrap_or(false)
 }
 
 /// An Intel display controller (i915/xe).
@@ -41,21 +50,42 @@ pub fn intel_gpu() -> bool {
     !pci("0x8086", "0x03").is_empty()
 }
 
-/// Void firmware packages this machine needs, besides linux-firmware-network (always
-/// installed: Wi-Fi, Bluetooth and NIC blobs for Intel, Atheros, MediaTek, Realtek...).
+/// An NVIDIA display controller (nouveau).
+pub fn nvidia_gpu() -> bool {
+    !pci("0x10de", "0x03").is_empty()
+}
+
+/// Arch firmware and microcode packages this machine needs. linux-firmware-realtek is always
+/// in: Realtek network chips are everywhere (r8169 loads its firmware at link-up), USB Wi-Fi
+/// too, and it's small. Wi-Fi is class 0x0280 on PCI; USB adapters go by vendor.
 pub fn firmware_packages() -> Vec<&'static str> {
-    let mut pkgs = Vec::new();
-    if !amd_gpus().is_empty() || amd_cpu() {
-        pkgs.push("linux-firmware-amd"); // amdgpu + AMD CPU microcode
+    let mut pkgs = vec!["linux-firmware-realtek"];
+    let wifi = |vendor: &str| !pci(vendor, "0x028").is_empty();
+    if !amd_gpus().is_empty() {
+        pkgs.push("linux-firmware-amdgpu");
     }
-    if !pci("0x8086", "0x03").is_empty() {
-        pkgs.push("linux-firmware-intel"); // i915/xe GuC, HuC, DMC
+    // i915/xe GuC, HuC and DMC; iwlwifi; Intel Bluetooth (USB 8087)
+    if intel_gpu() || wifi("0x8086") || usb("8087") {
+        pkgs.push("linux-firmware-intel");
     }
-    if !pci("0x10de", "0x03").is_empty() {
+    if nvidia_gpu() {
         pkgs.push("linux-firmware-nvidia"); // nouveau (GSP on Turing and newer)
     }
-    if !pci("0x14e4", "0x028").is_empty() {
-        pkgs.push("linux-firmware-broadcom"); // brcmfmac Wi-Fi
+    if wifi("0x14e4") {
+        pkgs.push("linux-firmware-broadcom"); // brcmfmac
+    }
+    // ath9k/ath10k (Atheros), ath11k/ath12k (Qualcomm)
+    if wifi("0x168c") || wifi("0x17cb") || usb("0cf3") {
+        pkgs.push("linux-firmware-atheros");
+    }
+    if wifi("0x14c3") || usb("0e8d") {
+        pkgs.push("linux-firmware-mediatek");
+    }
+    // early microcode: dracut puts it in the initramfs
+    match cpu_vendor().as_str() {
+        "AuthenticAMD" => pkgs.push("amd-ucode"),
+        "GenuineIntel" => pkgs.push("intel-ucode"),
+        _ => {}
     }
     pkgs
 }

@@ -806,7 +806,7 @@ fn draw_welcome(buf: &mut Buffer, area: Rect, app: &App, live: bool) {
     let text_y = top + LOGO.len() as u16 + 1;
     let lines = vec![
         Line::styled(format!("WIRED LINUX {version}"), Style::new().fg(theme::PAPER).bold()).centered(),
-        Line::styled("A small Linux on a Void base, with its own kernel.", Style::new().fg(DIM)).centered(),
+        Line::styled("A small Linux on an Arch base, with its own kernel.", Style::new().fg(DIM)).centered(),
         Line::raw(""),
         Line::styled("This will install Wired Linux on this computer.", Style::new()).centered(),
         Line::styled("It takes 5 to 20 minutes, depending on the desktop and your connection.", Style::new().fg(DIM))
@@ -1049,7 +1049,7 @@ fn info_desktop(buf: &mut Buffer, area: Rect, app: &App) {
     lines.push(Line::raw(""));
     if let Some(dm) = d.display_manager() {
         lines.push(kv("Login", dm.to_string()));
-        lines.push(kv("Network", (if d.network_manager() { "NetworkManager" } else { "dhcpcd + wifi" }).to_string()));
+        lines.push(kv("Network", (if d.network_manager() { "NetworkManager" } else { "systemd-networkd + wifi" }).to_string()));
         lines.push(kv("Sound", "PipeWire".into()));
     }
     lines.push(kv("Needs", format!("{} GiB or more", d.min_root_gib())));

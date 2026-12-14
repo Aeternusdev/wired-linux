@@ -126,8 +126,8 @@ impl Item {
             Item::Filesystem => "The root filesystem. ext4: simple and proven. Btrfs: subvolumes @, @home and @snapshots, zstd compression, and a snapshot of / before every w -Syu (wired-snapshot rollback undoes an update).",
             Item::Encrypt => "LUKS2 encryption of the root partition: the passphrase is asked at every boot, before anything else. Keep it safe: without it the data can't be recovered. The EFI partition (kernel, bootloader) stays unencrypted.",
             Item::Swap => "zram: compressed swap in RAM, nothing on disk (default). Swap file: on the root filesystem (encrypted with it). Partition: its own partition (erase mode only, never encrypted). Sizes accept 2G, 4096M...",
-            Item::Steam => "Steam with the 32-bit graphics libraries games need, from Void's nonfree and multilib repositories (enabled for you). Needs a desktop.",
-            Item::Mirror => "Where packages are downloaded from. Wired's base system comes from the Void Linux (glibc) repositories. Pick 'Custom URL' for anything else.",
+            Item::Steam => "Steam with the 32-bit graphics libraries games need, from Arch's multilib repository (enabled for you). Needs a desktop.",
+            Item::Mirror => "Where packages are downloaded from. Wired's base system comes from the Arch Linux repositories. Pick 'Custom URL' for another Arch mirror.",
             Item::Desktop => "The graphical environment, with its login screen, PipeWire audio and Mesa graphics (GNOME, KDE and Xfce also get NetworkManager). Make yourself at home. 'None' keeps a console-only system.",
             Item::Packages => "Installed together with base-system, separated by spaces. Example: nvim git htop. Add more later with: w -S <pkg>",
             Item::Hostname => "The machine's name on the network.",
@@ -577,8 +577,8 @@ fn open_item(app: &mut App, item: Item) {
         }
         Item::Steam => select(
             "Install Steam?",
-            vec!["No".into(), "Yes (enables Void's nonfree + multilib repositories)".into()],
-            Some(if cfg.steam { "Yes (enables Void's nonfree + multilib repositories)" } else { "No" }),
+            vec!["No".into(), "Yes (enables Arch's multilib repository)".into()],
+            Some(if cfg.steam { "Yes (enables Arch's multilib repository)" } else { "No" }),
             Target::Steam,
         ),
         Item::Mirror => {
@@ -1180,7 +1180,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &mut App) {
             }
             lines.push(Line::raw(""));
             lines.push(Line::styled("Bootloader: Limine", Style::new().fg(DIM)));
-            lines.push(Line::styled("Base: Void Linux (glibc) + Wired kernel", Style::new().fg(DIM)));
+            lines.push(Line::styled("Base: Arch Linux + Wired kernel", Style::new().fg(DIM)));
             let desktop = match app.cfg.desktop.display_manager() {
                 Some(dm) => format!("Desktop: {} ({dm})", app.cfg.desktop.label()),
                 None => "Desktop: none (console)".into(),
@@ -1343,7 +1343,7 @@ struct Anim {
 }
 
 const TIPS: &[&str] = &[
-    "w -Syu updates everything: Void's packages, Wired's kernel and Wired itself.",
+    "w -Syu updates everything: Arch's packages, Wired's kernel and Wired itself.",
     "w -S name installs a package, w -Ss word searches, w -R name removes one.",
     "With Btrfs, wired-snapshot rollback undoes the last update.",
     "fetch shows what this machine is running.",

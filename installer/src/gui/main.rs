@@ -28,7 +28,7 @@ const EXIT_SHELL: i32 = 20;
 const EXIT_REBOOT: i32 = 10;
 
 const TIPS: &[&str] = &[
-    "w -Syu updates everything: Void's packages, Wired's kernel and Wired itself.",
+    "w -Syu updates everything: Arch's packages, Wired's kernel and Wired itself.",
     "w -S name installs a program; w -Ss word searches for one.",
     "With snapshots on, wired-snapshot rollback undoes the last update.",
     "The previous kernel stays in the boot menu, in case an update misbehaves.",
@@ -1273,7 +1273,7 @@ mod shots {
             shot("network-checking");
         }
         ui.set_net_state(1);
-        ui.set_net_detail(ss("repo-fastly.voidlinux.org answered"));
+        ui.set_net_detail(ss("geo.mirror.pkgbuild.com answered"));
         ui.set_wifi_selected(ss(""));
         {
             let mut s = st.borrow_mut();
@@ -1355,7 +1355,7 @@ mod shots {
             ui.set_show_log(false);
         }
         ui.set_failed(true);
-        ui.set_fail_text(ss("xbps-install failed (exit status: 1). Nothing else was changed; the full log is in /tmp/wired-install.log."));
+        ui.set_fail_text(ss("pacman failed (exit status: 1): failed to commit transaction (failed to retrieve some files). Nothing else was changed; the full log is in /tmp/wired-install.log."));
         if want("failed") {
             shot("failed");
         }
