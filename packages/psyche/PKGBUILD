@@ -1,0 +1,40 @@
+# psyche, Wired's package manager, from a tag of its own repository.
+# New version: tag v<version> there, then bump pkgver here and update the checksum (makepkg -g).
+pkgname=psyche
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Wired Linux's package manager"
+arch=('x86_64')
+url="https://github.com/Aeternusdev/psyche"
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'gnupg' 'xz')
+makedepends=('cargo' 'git')
+optdepends=('git: psyche build NAME'
+            'pacman: makepkg, for psyche build')
+backup=('etc/psyche.conf')
+options=('!debug' '!lto')  # gcc's LTO objects (zstd's C code) don't link with rust-lld
+source=("git+$url.git#tag=v$pkgver")
+sha256sums=('9b3b9310c1d0a02291dfc447d92de285fc284cd130aa2bcce2fe90643ab52bfa')
+
+prepare() {
+    cd psyche
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+    cd psyche
+    CARGO_TARGET_DIR=target cargo build --frozen --release
+}
+
+check() {
+    cd psyche
+    CARGO_TARGET_DIR=target cargo test --frozen --release
+}
+
+package() {
+    cd psyche
+    install -Dm755 target/release/psyche "$pkgdir/usr/bin/psyche"
+    install -Dm644 psyche.conf "$pkgdir/etc/psyche.conf"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -dm755 "$pkgdir/var/lib/psyche" "$pkgdir/var/cache/psyche/pkg"
+}

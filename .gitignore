@@ -16,8 +16,9 @@ test/logs/
 /w/target/
 __pycache__/
 
-# makepkg output in the package directories
+# makepkg output in the package directories, and the git clones it makes for git sources
 /packages/*/src/
 /packages/*/pkg/
+/packages/psyche/psyche/
 *.pkg.tar.zst
 *.pkg.tar.zst.sig
