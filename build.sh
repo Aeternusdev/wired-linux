@@ -288,7 +288,7 @@ BASE_REV=${BASE_REV:-$(sed -n "s/^$VERSION_ID=//p" packages/wired-base/revisions
 export KERNEL_REV BASE_REV PKGDEST SRCDEST="$CACHE"
 # out/arch keeps older builds for repo/publish.sh: the ISO only takes this build's files
 BUILT=()
-for p in linux-wired wired-base wired-keyring; do
+for p in linux-wired wired-base wired-keyring psyche; do
     ( cd "packages/$p" && PACKAGER="Wired Linux <repo@lainiwakura.cc>" makepkg -f --nodeps --noconfirm )
     mapfile -t -O "${#BUILT[@]}" BUILT < <(cd "packages/$p" && makepkg --packagelist | grep -v -- -debug-)
 done
