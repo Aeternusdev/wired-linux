@@ -16,6 +16,10 @@ of downloading it; `--url` sets the public URL used by the feed, the sitemap and
 (default: `HOME_URL` from `overlay/etc/os-release`). Every link inside the site is relative, so
 the output works at a domain's root, under a path like `/wired/`, or opened from disk.
 
+The README's ```` ```mermaid ```` diagrams are drawn in the browser by mermaid.js, which the build
+downloads (a pinned version, `MERMAID_URL` in `build.py`) into `static/` and loads only on the
+pages that have one. With `--offline` they stay as code blocks.
+
 ## Where each page comes from
 
 | Page | Source |

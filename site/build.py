@@ -137,7 +137,8 @@ def split_sections(text: str) -> tuple[list[str], list[Section]]:
             continue
         m = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
         if m:
-            secs.append(Section(len(m.group(1)), m.group(2), i))
+            title = re.sub(r"^[^\w`*_\[<]+\s*", "", m.group(2)) or m.group(2)
+            secs.append(Section(len(m.group(1)), title, i))
     for k, s in enumerate(secs):
         s.end = next((t.start for t in secs[k + 1:] if t.level <= s.level), len(lines))
     return lines, secs
@@ -443,6 +444,21 @@ class Ctx:
     anchors: dict = field(default_factory=dict)
 
 
+MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.12.2/dist/mermaid.min.js"
+MERMAID_TAGS = ('\n<script src="@@/static/mermaid.min.js" defer></script>'
+                '\n<script src="@@/static/diagrams.js" defer></script>')
+
+
+def mermaid_js(args, static: Path) -> None:
+    if args.offline:
+        return
+    try:
+        log(f"fetching {MERMAID_URL}")
+        (static / "mermaid.min.js").write_bytes(fetch(MERMAID_URL, timeout=60))
+    except Exception as e:  # noqa: BLE001
+        warn(f"mermaid.js: {e} (diagrams stay as code)")
+
+
 def page(ctx: Ctx, path: str, title: str, body: str, section: str = "", desc: str = "",
          wide: bool = False) -> tuple[str, str]:
     nav = "".join(
@@ -467,7 +483,7 @@ def page(ctx: Ctx, path: str, title: str, body: str, section: str = "", desc: st
 <link rel="icon" href="@@/static/favicon.svg" type="image/svg+xml">
 <link rel="alternate" type="application/atom+xml" title="Wired Linux news" href="@@/news/feed.xml">
 <link rel="preload" href="@@/static/fonts/overpass-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="@@/static/site.css">
+<link rel="stylesheet" href="@@/static/site.css">{MERMAID_TAGS if 'class="language-mermaid"' in body else ""}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -1167,6 +1183,7 @@ def main() -> None:
     shutil.copytree(ROOT / "docs/screenshots", static / "screenshots")
     tokens = (ROOT / "design/tokens.css").read_text()
     (static / "site.css").write_text(f"/* design/tokens.css */\n{tokens}\n" + (SITE / "static/site.css").read_text())
+    mermaid_js(args, static)
     write_index(ctx, out)
 
     base = url.rstrip("/")

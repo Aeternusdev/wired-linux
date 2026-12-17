@@ -318,3 +318,6 @@ td.st { font: .85rem var(--mono); }
   .pkg-table td:nth-child(4), .pkg-table th:nth-child(4) { display: none; }
   .gallery { grid-template-columns: 1fr; }
 }
+
+.prose .mermaid { margin: 1.2em 0; text-align: center; overflow-x: auto; }
+.prose .mermaid svg { max-width: 100%; height: auto; }
